@@ -21,6 +21,19 @@ images, an AMI and an Ansible collection. This public repository holds the colle
   Tide needs one. Ask if unsure. Draft PRs get no CI until marked ready or someone comments
   `/test all`.
 
+## Implementing and reviewing changes
+
+- Trace the supported entry points and input sources before changing behavior.
+  Add a fallback only when a supported caller needs it, and test through that caller.
+- For each review comment, check the current diff and follow the requested change
+  where it fits the documented contract. If a different implementation is needed,
+  name the caller, requirement or test that explains the difference.
+- Exercise the shipped entry point in end-to-end tests. Use focused tests to
+  verify the behavior that changed, then run relevant existing scenarios to catch
+  regressions.
+- Report the commit tested, scenario names, and the image or environment used.
+  State what was observed and which acceptance criteria still need validation.
+
 ## Verify
 
 ```bash
