@@ -1,0 +1,8 @@
+---
+# L2 reachability on the primary EVPN CUDN: run by the kind scenario AFTER
+# network.evpn_gateway.deploy.
+- name: L2 pod reachability on the primary CUDN
+  hosts: onprem_appliances
+  roles:
+    - network.evpn_gateway_test.evpn_kind_workload
+    - network.evpn_gateway_test.evpn_onprem_l2_reachability

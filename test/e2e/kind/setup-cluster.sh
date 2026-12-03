@@ -130,6 +130,10 @@ podman image exists "$chart_image" || podman pull "$chart_image"
 image_tar="${work_dir}/ovn-kube-ubuntu.tar"
 podman save -o "$image_tar" "$chart_image"
 kind load image-archive --name "$cluster" "$image_tar"
+agnhost_image="registry.k8s.io/e2e-test-images/agnhost:2.43"
+podman image exists "$agnhost_image" || podman pull "$agnhost_image"
+podman save -o "${work_dir}/agnhost.tar" "$agnhost_image"
+kind load image-archive --name "$cluster" "${work_dir}/agnhost.tar"
 
 echo ">> multi-network CRDs"
 kubectl --kubeconfig "$kubeconfig" apply \
