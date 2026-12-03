@@ -11,6 +11,10 @@ alongside `emulated`). `scenarios/kind.env` defines its topology
 sequence. `EGA_STAGE=deploy` leaves the cluster and containerlab up;
 `EGA_STAGE=destroy` tears both down. Any other exit destroys them.
 
+After the deploy, the scenario runs `network.evpn_gateway_test.l2_pod`:
+an agnhost pod on the primary CUDN whose type-2 route and stretched address
+the appliance must reach.
+
 `entrypoint_e2e.sh` detects the kind network's `ega-kind-br` node in the
 scenario topology and, before the containerlab deploy, calls
 `setup-cluster.sh setup <work_dir>` here; the scenario cleanup calls its

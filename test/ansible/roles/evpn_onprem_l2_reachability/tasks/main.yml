@@ -1,0 +1,88 @@
+---
+# Asserts the appliance learned the workload pod's type-2 (MAC/IP) EVPN route
+# and reaches its stretched address. Needs the address and MAC facts set by
+# the evpn_kind_workload role.
+- name: "L2POD [onprem]: the workload pod's address and MAC are known"
+  ansible.builtin.assert:
+    that:
+      - _l2_pod_ip is defined
+      - _l2_pod_mac is defined
+    fail_msg: >-
+      evpn_onprem_l2_reachability requires the pod address and MAC facts set
+      by the evpn_kind_workload role.
+
+# A Ready pod only means the CNI finished, and reachability alone does not
+# prove which route was learned: poll the appliance's EVPN table for the
+# pod's exact type-2 (MAC/IP) NLRI. The appliance peers only with the
+# relay, so this also proves the relay/kind-side advertisement path.
+- name: "L2POD [onprem]: assert the appliance learned the pod's type-2 (MAC/IP) route"
+  block:
+    - name: "L2POD [onprem]: the appliance learned the pod's type-2 (MAC/IP) route"
+      ansible.builtin.command:
+        argv: [podman, exec, frr, vtysh, -c, show bgp l2vpn evpn route type macip json]
+      register: _l2_pod_macip
+      until: >-
+        _l2_pod_macip.rc == 0
+        and ('"[2]:[0]:[48]:[' ~ (_l2_pod_mac | lower) ~ ']:[32]:[' ~ _l2_pod_ip ~ ']"'
+        in (_l2_pod_macip.stdout | default('', true) | lower))
+      retries: 36
+      delay: 5
+      changed_when: false
+      become: true
+  rescue:
+    - name: "L2POD [onprem]: report the missing type-2 route"
+      ansible.builtin.fail:
+        msg: >-
+          No type-2 (MAC/IP) route for the workload pod ({{ _l2_pod_ip }} /
+          {{ _l2_pod_mac }}); vtysh rc {{ ansible_failed_result.rc | default('<none>') }},
+          stderr {{ ansible_failed_result.stderr | default('<none>') }};
+          EVPN MAC/IP table: {{ _l2_pod_macip.stdout | default('<no output>', true) }}
+
+- name: "L2POD [onprem]: ping the pod's stretched address"
+  # The kind scenario's single stretch is the CUDN subnet; the appliance
+  # owns its gateway address. Bounded retry: the route poll above proves
+  # the control plane, the data plane may still be converging.
+  ansible.builtin.command:
+    argv:
+      - ping
+      - -c
+      - "3"
+      - -W
+      - "5"
+      - -I
+      - "{{ stretches[0].onprem_gateway }}"
+      - "{{ _l2_pod_ip }}"
+  register: _l2_pod_ping
+  until: _l2_pod_ping.rc == 0
+  retries: 12
+  delay: 5
+  changed_when: false
+  become: true
+
+- name: "L2POD [onprem]: HTTP the pod's stretched address"
+  ansible.builtin.command:
+    argv:
+      - curl
+      - -sf
+      - --interface
+      - "{{ stretches[0].onprem_gateway }}"
+      - --max-time
+      - "5"
+      - "http://{{ _l2_pod_ip }}:8080/hostname"
+  register: _l2_pod_http
+  until: _l2_pod_http.rc == 0
+  retries: 12
+  delay: 5
+  changed_when: false
+  become: true
+
+- name: "L2POD [onprem]: assert the workload answered"
+  ansible.builtin.assert:
+    that: _l2_pod_http.stdout == 'ega-test-workload'
+    fail_msg: >-
+      Unexpected hostname response from the workload pod:
+      {{ _l2_pod_http.stdout | default('<empty>', true) }}
+
+- name: "L2POD: report"
+  ansible.builtin.debug:
+    msg: "l2-pod ok: appliance {{ stretches[0].onprem_gateway }} learned the type-2 route for and reached {{ _l2_pod_ip }} ({{ _l2_pod_http.stdout }})"
