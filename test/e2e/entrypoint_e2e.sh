@@ -83,6 +83,10 @@ run_scenario() (
 	# Copy the whole topology directory: topologies bind files that sit beside them.
 	cp -r "${self_dir}/topology/." "$lab_dir/"
 	topo="${lab_dir}/$(basename "$src_topo")"
+	# Deploy honors --name, but destroy resolves the lab by the topology's
+	# name field: the staged copy must carry the scenario's lab name or
+	# destroy silently no-ops and leaks the lab into the next scenario.
+	yq -i ".name = \"${lab_name}\"" "$topo"
 	cd "$lab_dir"
 
 	# Share teardown between explicit destroy and the per-scenario EXIT trap.
@@ -97,7 +101,7 @@ run_scenario() (
 		# cleanup_rc must not collide with the trap's rc (the scenario status).
 		cleanup_rc=0
 		echo ">> containerlab destroy: $topo"
-		containerlab destroy --name "$lab_name" -t "$topo" --cleanup || cleanup_rc=$?
+		containerlab destroy -t "$topo" --cleanup || cleanup_rc=$?
 		if [ "${needs_kind:-}" = "true" ]; then
 			"${self_dir}/kind/setup-cluster.sh" teardown "${EGA_WORK_DIR}" || cleanup_rc=$?
 		fi
@@ -133,7 +137,7 @@ run_scenario() (
 	if [ "$needs_kind" = "true" ]; then
 		skip_post=(--skip-post-deploy)
 	fi
-	EGA_NODE_IMAGE="$EGA_NODE_IMAGE" containerlab deploy --name "$lab_name" -t "$topo" --reconfigure "${skip_post[@]}"
+	EGA_NODE_IMAGE="$EGA_NODE_IMAGE" containerlab deploy -t "$topo" --reconfigure "${skip_post[@]}"
 
 	# sshd starts only after host-key generation; wait rather than racing the boot.
 	export ANSIBLE_HOST_KEY_CHECKING=False
