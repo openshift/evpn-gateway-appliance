@@ -12,11 +12,11 @@
     - name: Verify FRR requests access protodown after uplink loss
       ansible.builtin.command: podman exec frr vtysh -c "show evpn json"
       delegate_to: appliance-a
-      register: uplink_state
+      register: evpn_multihoming_test_uplink_state
       changed_when: false
       retries: 15
       delay: 1
-      until: "'uplinkDown' in (uplink_state.stdout | from_json).protodownReasons | default([])"
+      until: "'uplinkDown' in (evpn_multihoming_test_uplink_state.stdout | from_json).protodownReasons | default([])"
       when: appliance_outage
 
     - name: Take the appliance access link down
@@ -36,17 +36,17 @@
         expected_bfd_status: "{{ ['down', 'absent'] if appliance_outage else ['up'] }}"
       ansible.builtin.command: podman exec frr vtysh -c "show bfd peer {{ failed_vtep }} json"
       delegate_to: relay
-      register: failed_bfd
+      register: evpn_multihoming_test_failed_bfd
       changed_when: false
       retries: 15
       delay: 1
       until:
-        - failed_bfd.rc == 0
-        - (failed_bfd.stdout | from_json).status | default('absent') in expected_bfd_status
+        - evpn_multihoming_test_failed_bfd.rc == 0
+        - (evpn_multihoming_test_failed_bfd.stdout | from_json).status | default('absent') in expected_bfd_status
 
     - name: Verify the access failure withdraws appliance A's Ethernet A-D per-ES route
       vars:
-        routes: "{{ es_ad_routes.stdout | from_json }}"
+        routes: "{{ evpn_multihoming_test_es_ad_routes.stdout | from_json }}"
         per_es_prefix: "[1]:[4294967295]:[{{ esi }}]"
         failed_routes: >-
           {{ routes | dict2items | selectattr('key', 'match', '^' ~ (failed_vtep | regex_escape) ~ ':')
@@ -55,99 +55,26 @@
           {{ routes | dict2items | selectattr('key', 'match', '^' ~ (surviving_vtep | regex_escape) ~ ':')
              | map(attribute='value') | list | to_json }}
       ansible.builtin.command: podman exec frr vtysh -c "show bgp l2vpn evpn route type 1 json"
-      register: es_ad_routes
+      register: evpn_multihoming_test_es_ad_routes
       changed_when: false
       retries: 20
       delay: 2
       until:
-        - es_ad_routes.rc == 0
-        - es_ad_routes.stdout is match('^\s*\{')
+        - evpn_multihoming_test_es_ad_routes.rc == 0
+        - evpn_multihoming_test_es_ad_routes.stdout is match('^\s*\{')
         - per_es_prefix not in failed_routes
         - per_es_prefix in surviving_routes
       when: not appliance_outage
 
-    - name: Wait for the surviving appliance to become DF
-      vars:
-        segment: "{{ surviving_es.stdout | from_json }}"
-      ansible.builtin.command: podman exec frr vtysh -c "show evpn es {{ esi }} json"
-      delegate_to: appliance-b
-      register: surviving_es
-      changed_when: false
-      retries: 25
-      delay: 2
-      until:
-        - "'operUp' in segment.flags | default([])"
-        - "'df' in segment.flags | default([])"
-
-    - name: Prime the overlay path so the surviving appliance learns the source
-      ansible.builtin.command: ping -c 1 -W 1 -I br-vni10100 {{ edge_ip }}
-      register: overlay_probe
-      changed_when: false
-      retries: 25
-      delay: 1
-      until: overlay_probe.rc == 0
-
-    - name: Require the surviving appliance's EVPN MAC advertisement
-      ansible.builtin.command: >-
-        podman exec frr vtysh -c
-        "show bgp l2vpn evpn route rd {{ surviving_vtep }}:10100 mac {{ edge_mac }} json"
-      register: surviving_mac_route
-      changed_when: false
-      retries: 20
-      delay: 2
-      until: surviving_mac_route.rc == 0 and surviving_vtep in surviving_mac_route.stdout and esi in surviving_mac_route.stdout
-
-    - name: Wait for the exact edge MAC to resolve to the segment or the surviving appliance
-      vars:
-        mac: "{{ (edge_mac_state.stdout | from_json).get(edge_mac, {}) }}"
-      ansible.builtin.command:
-        argv:
-          - podman
-          - exec
-          - frr
-          - vtysh
-          - -c
-          - show evpn mac vni 10100 mac {{ edge_mac }} json
-      register: edge_mac_state
-      changed_when: false
-      # The ES read below checks the active VTEPs separately from the MAC lookup.
-      retries: 20
-      delay: 2
-      until:
-        - mac.type | default('') == 'remote'
-        - mac.remoteVtep | default('') == surviving_vtep or mac.esi | default('') == esi
-
-    - name: Verify the Ethernet Segment has only the surviving active next hop
-      vars:
-        next_hops: >-
-          {{ (overlay_es.stdout | from_json).vteps | default([])
-             | selectattr('nexthopId', 'defined') | map(attribute='vtep') | list }}
-      ansible.builtin.command: podman exec frr vtysh -c "show evpn es {{ esi }} json"
-      register: overlay_es
-      changed_when: false
-      retries: 20
-      delay: 2
-      until: next_hops == [surviving_vtep]
-
-    - name: Verify zero-loss VXLAN traffic after convergence
-      ansible.builtin.command: ping -c 5 -W 1 -I br-vni10100 {{ edge_ip }}
-      register: failover_ping
-      changed_when: false
-      failed_when: failover_ping.rc != 0 or failover_ping.stdout is not search(ping_ok)
-
-    - name: Verify zero-loss VXLAN traffic initiated by the edge after convergence
-      ansible.builtin.command: ping -c 5 -W 1 -I edge-br.100 {{ workload_ip }}
-      delegate_to: edge-host
-      register: edge_failover_ping
-      changed_when: false
-      failed_when: edge_failover_ping.rc != 0 or edge_failover_ping.stdout is not search(ping_ok)
+    - name: Verify convergence and traffic through the surviving appliance
+      ansible.builtin.include_tasks: multihoming_failover.yml
 
     - name: Verify appliance A's BGP session stays established during access failure
       vars:
-        peer: "{{ (access_bgp.stdout | from_json).get('ipv4Unicast', {}).get('peers', {}).get(failed_vtep, {}) }}"
+        peer: "{{ (evpn_multihoming_test_access_bgp.stdout | from_json).get('ipv4Unicast', {}).get('peers', {}).get(failed_vtep, {}) }}"
       ansible.builtin.command: podman exec frr vtysh -c "show bgp summary json"
       delegate_to: relay
-      register: access_bgp
+      register: evpn_multihoming_test_access_bgp
       changed_when: false
       failed_when: peer.state | default('') != 'Established'
       when: not appliance_outage

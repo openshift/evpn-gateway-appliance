@@ -9,6 +9,9 @@
     name: evpn_cloud_infra
     tasks_from: wireguard_teardown
 
+- name: Remove AWS IPsec host configuration
+  ansible.builtin.include_tasks: ipsec_absent.yml
+
 # Tear down the on-prem networking declaratively, mirroring deploy: render the template with no stretches
 # and apply it. _evpn_onprem_appliance_absent is every ega-* interface we own (marked absent); _evpn_onprem_appliance_detach is every
 # bridge port that survives teardown, detached with controller: "" to
@@ -49,6 +52,7 @@
     mode: "0600"
   vars:
     stretches: []
+    _evpn_onprem_appliance_teardown: true
   when: _evpn_onprem_appliance_absent | length > 0 or _evpn_onprem_appliance_detach | length > 0
 
 - name: Apply the teardown nmstate desired state

@@ -1,0 +1,79 @@
+---
+- name: Wait for the surviving appliance to become DF
+  vars:
+    segment: "{{ evpn_multihoming_test_surviving_es.stdout | from_json }}"
+  ansible.builtin.command: podman exec frr vtysh -c "show evpn es {{ esi }} json"
+  delegate_to: appliance-b
+  register: evpn_multihoming_test_surviving_es
+  changed_when: false
+  retries: 25
+  delay: 2
+  until:
+    - "'operUp' in segment.flags | default([])"
+    - "'df' in segment.flags | default([])"
+
+- name: Prime the overlay path so the surviving appliance learns the source
+  ansible.builtin.command: ping -c 1 -W 1 -I br-vni10100 {{ edge_ip }}
+  register: evpn_multihoming_test_overlay_probe
+  changed_when: false
+  retries: 25
+  delay: 1
+  until: evpn_multihoming_test_overlay_probe.rc == 0
+
+- name: Require the surviving appliance's EVPN MAC advertisement
+  ansible.builtin.command: >-
+    podman exec frr vtysh -c
+    "show bgp l2vpn evpn route rd {{ surviving_vtep }}:10100 mac {{ edge_mac }} json"
+  register: evpn_multihoming_test_surviving_mac_route
+  changed_when: false
+  retries: 20
+  delay: 2
+  until:
+    - evpn_multihoming_test_surviving_mac_route.rc == 0
+    - surviving_vtep in evpn_multihoming_test_surviving_mac_route.stdout
+    - esi in evpn_multihoming_test_surviving_mac_route.stdout
+
+- name: Wait for the exact edge MAC to resolve to the segment or the surviving appliance
+  vars:
+    mac: "{{ (evpn_multihoming_test_edge_mac_state.stdout | from_json).get(edge_mac, {}) }}"
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - frr
+      - vtysh
+      - -c
+      - show evpn mac vni 10100 mac {{ edge_mac }} json
+  register: evpn_multihoming_test_edge_mac_state
+  changed_when: false
+  # The ES read below checks the active VTEPs separately from the MAC lookup.
+  retries: 20
+  delay: 2
+  until:
+    - mac.type | default('') == 'remote'
+    - mac.remoteVtep | default('') == surviving_vtep or mac.esi | default('') == esi
+
+- name: Verify the Ethernet Segment has only the surviving active next hop
+  vars:
+    next_hops: >-
+      {{ (evpn_multihoming_test_overlay_es.stdout | from_json).vteps | default([])
+         | selectattr('nexthopId', 'defined') | map(attribute='vtep') | list }}
+  ansible.builtin.command: podman exec frr vtysh -c "show evpn es {{ esi }} json"
+  register: evpn_multihoming_test_overlay_es
+  changed_when: false
+  retries: 20
+  delay: 2
+  until: next_hops == [surviving_vtep]
+
+- name: Verify zero-loss VXLAN traffic after convergence
+  ansible.builtin.command: ping -c 5 -W 1 -I br-vni10100 {{ edge_ip }}
+  register: evpn_multihoming_test_failover_ping
+  changed_when: false
+  failed_when: evpn_multihoming_test_failover_ping.rc != 0 or evpn_multihoming_test_failover_ping.stdout is not search(ping_ok)
+
+- name: Verify zero-loss VXLAN traffic initiated by the edge after convergence
+  ansible.builtin.command: ping -c 5 -W 1 -I edge-br.100 {{ workload_ip }}
+  delegate_to: edge-host
+  register: evpn_multihoming_test_edge_failover_ping
+  changed_when: false
+  failed_when: evpn_multihoming_test_edge_failover_ping.rc != 0 or evpn_multihoming_test_edge_failover_ping.stdout is not search(ping_ok)

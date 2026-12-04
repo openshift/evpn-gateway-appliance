@@ -1,0 +1,19 @@
+---
+# Read-only transport preflight: no changes made. deploy.yml imports it first.
+# Usage: ansible-playbook playbooks/preflight.yml
+
+- name: Check the transport before deployment
+  # The appliances, relays and ungrouped hosts in the run, including under --limit; the checks only read inventory
+  # and, for an unset workload MTU, the cluster.
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    # Inventory-only workload peers and other grouped hosts, such as test edge hosts, have no transport.
+    - name: Run the transport preflight
+      ansible.builtin.include_role:
+        name: evpn_health_check
+        tasks_from: preflight
+      when: >-
+        group_names | difference(['ungrouped']) | length == 0
+        or 'onprem_appliances' in group_names or 'cloud_infra' in group_names

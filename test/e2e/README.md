@@ -96,7 +96,7 @@ neither appliance needs a direct peer session or relaxed AS-path loop checks.
 
 ```text
 test/
-  ansible/                test-only collection (network.evpn_gateway_test): on-prem sim role + playbooks; installed into the EE
+  ansible/                test-only collection (network.evpn_gateway_test): on-prem and AWS VPN sim roles + playbooks; installed into the EE
   e2e/
     run.sh                run a lane locally (rootful): podman run the toolchain image, run ${EGA_ENTRYPOINT}
     run_remote.sh         shared core: against a remote target (or locally): export, ship, build, run
@@ -107,9 +107,11 @@ test/
     topology/
       emulated.clab.yml   the emulated fabric
       kind.clab.yml       appliance, relay, and TGW attached to the kind network bridge
+      ipsec.clab.yml      the IPsec variant (TGW as the AWS VPN endpoint)
     inventory/
       emulated/           e2e Ansible inventory + group_vars for the emulated fabric
       kind/               e2e Ansible inventory + group_vars for the kind scenario
+      ipsec/              multihoming pair, shared multihoming/ group_vars plus IPsec host_vars
     scenarios/            *.env definitions: topology, inventory, ordered playbooks
     kind/                 kind scenario assets: cluster config, setup-cluster.sh, manifests
     ee/                   execution-environment definition + build.sh (make ee-image)
@@ -213,6 +215,31 @@ then tear down that same scenario with `EGA_STAGE=destroy`:
 sudo EGA_SCENARIOS=emulated EGA_STAGE=deploy test/e2e/run.sh
 sudo EGA_SCENARIOS=emulated EGA_STAGE=destroy test/e2e/run.sh
 ```
+
+## Transport scenarios
+
+`emulated` runs the WireGuard transport and `ipsec` the IPsec one. The `ipsec` inventory
+reuses the `multihoming` stretches and physical trunk settings, adding `group_vars/all/ipsec.yml`.
+Its two appliances have ASNs 65044/65045 and VTEPs 10.44.44.1/10.44.44.5, advertising independent /32s
+inside the shared 10.44.44.0/24. They share ESI `03:02:65:67:61:00:01:00:00:01`, anycast gateways and
+a bonded edge host with one LACP member per appliance. The shared simulator creates one set of VM
+namespaces on that edge, .11 in each stretch; the topology's edge SVI keeps .10. The relay (65100)
+peers with both ASNs and preserves next hops; the workload (65200) imports both appliance ASNs.
+Each appliance has its own VPN connection (two tunnels, public test-only handoffs in `host_vars`).
+The TGW runs Libreswan responders and FRR for all four tunnels, with separate infra/workload VPC links.
+The customer underlay routes between appliance VTEPs through the lab management network; AWS traffic
+crosses IPsec. Health checks reuse the multihoming LACP and recovery checks and delete both TGW Libreswan
+connections for appliance A. They require FRR's tunnel-triggered access protodown request with Ethernet links
+still up, then disconnect A's access link because the lab veth does not enforce protodown. They reuse the
+multihoming checks for convergence to appliance B and zero-loss traffic initiated from each side after
+convergence. Cleanup restores the access link and connections in `always`, followed by appliance and tunnel
+recovery checks; every wait is bounded. The lane does not prove IKE/ESP proposal compatibility with AWS (the simulator copies
+the appliance's), AWS telemetry, NAT-T, rekey or maintenance behavior, ECMP or route
+limits, and its Libreswan responder (`uniqueids=no`) can keep an older Child SA until it expires (an hour)
+after a tunnel is replaced or torn down. It ends with the product teardown and a check that the appliance's
+XFRM policies, states and interfaces are gone, that a rerun retries a failed removal with Libreswan stopped, and
+that the removal leaves if_id 1 alone without the role's configuration. `EGA_STAGE=deploy` skips `*.teardown` and `*.teardown_check`
+playbooks so the lab stays deployed for inspection.
 
 ## run_remote.sh — remote target (or local, no target)
 

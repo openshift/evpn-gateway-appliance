@@ -1,0 +1,33 @@
+---
+# The health check's loss and RTT baseline against canned ping output (ping_out, printed by the fake ping
+# run.py puts first on PATH); run by run.py.
+- name: Add on-premises appliances and a workload VTEP
+  hosts: first
+  gather_facts: false
+  tasks:
+    - name: Add the appliances
+      ansible.builtin.add_host:
+        name: "{{ item }}"
+        groups: onprem_appliances
+        ansible_connection: local
+      loop: "{{ appliances | default(['appliance']) }}"
+
+    - name: Add the workload VTEP
+      ansible.builtin.add_host:
+        name: workload
+        groups: cloud_workload
+        private_ip: 10.200.1.10
+      when: not (no_workload | default(false))
+
+- name: Health check baseline
+  hosts: onprem_appliances
+  gather_facts: false
+  environment:
+    PING_OUT: "{{ ping_out }}"
+  vars:
+    tunnel: {onprem_ip: 10.44.44.1}
+  tasks:
+    - name: Run the baseline tasks
+      ansible.builtin.include_role:
+        name: "{{ playbook_dir }}/../../ansible/roles/evpn_health_check"
+        tasks_from: baseline

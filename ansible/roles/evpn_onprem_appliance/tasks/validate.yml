@@ -118,18 +118,25 @@
       peers, and an equal ASN makes a session iBGP or invalid (got
       {{ [bgp.onprem_asn, bgp.infra_asn, bgp.workload_asn] | join(', ') }}).
 
-- name: Require distinct plain IPv4 tunnel addresses
+- name: Require a plain IPv4 on-prem tunnel address
   ansible.builtin.assert:
     that:
       - tunnel.onprem_ip | ansible.utils.ipv4('address') is truthy
       - (tunnel.onprem_ip | ansible.utils.ipv4('address')) == tunnel.onprem_ip
+    fail_msg: >-
+      tunnel.onprem_ip must be a plain IPv4 address (got {{ tunnel.onprem_ip | to_json }}): it
+      becomes the appliance VTEP address.
+
+- name: Require a plain, distinct IPv4 cloud tunnel address for WireGuard
+  when: tunnel.type == 'wireguard'
+  ansible.builtin.assert:
+    that:
       - tunnel.cloud_ip | ansible.utils.ipv4('address') is truthy
       - (tunnel.cloud_ip | ansible.utils.ipv4('address')) == tunnel.cloud_ip
       - tunnel.onprem_ip != tunnel.cloud_ip
     fail_msg: >-
-      tunnel.onprem_ip and tunnel.cloud_ip must be two distinct plain IPv4 addresses (got
-      {{ tunnel.onprem_ip }} and {{ tunnel.cloud_ip }}): they become the VTEP address and the BGP
-      peer address at each end.
+      tunnel.cloud_ip must be a plain IPv4 address different from tunnel.onprem_ip (got
+      {{ tunnel.cloud_ip | to_json }}): it is the relay's VTEP and BGP peer address.
 
 # Argument-spec defaults describe the contract but do not populate role variables. Use the same
 # fallback as the templates, including when no tunnel.network_cidr was supplied.
@@ -152,9 +159,11 @@
       ansible.builtin.assert:
         that:
           - (tunnel.onprem_ip | ansible.utils.ipaddr(_evpn_onprem_appliance_tunnel_cidr)) is truthy
-          - (tunnel.cloud_ip | ansible.utils.ipaddr(_evpn_onprem_appliance_tunnel_cidr)) is truthy
+          - >-
+            tunnel.type != 'wireguard'
+            or (tunnel.cloud_ip | ansible.utils.ipaddr(_evpn_onprem_appliance_tunnel_cidr)) is truthy
         fail_msg: >-
-          tunnel.onprem_ip and tunnel.cloud_ip must both belong to tunnel.network_cidr
+          tunnel.onprem_ip (and tunnel.cloud_ip with WireGuard) must belong to tunnel.network_cidr
           ({{ _evpn_onprem_appliance_tunnel_cidr }}): that CIDR supplies the tunnel interface address
           and the FRR network statement.
 

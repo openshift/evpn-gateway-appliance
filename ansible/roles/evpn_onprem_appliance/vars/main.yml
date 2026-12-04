@@ -5,3 +5,5 @@ _evpn_onprem_appliance_es_id: 1
 _evpn_onprem_appliance_trunk_port: "{{ 'trunk-bond' ~ _evpn_onprem_appliance_es_id if _evpn_onprem_appliance_multihoming else trunk_interface }}"
 # nmstate omits profile-name on readback when it matches the interface name.
 _evpn_onprem_appliance_bond_profile: "ega-bond-trunk{{ _evpn_onprem_appliance_es_id }}"
+# IPsec peers through AWS with the relay's private address; the other lab transports use cloud_ip.
+_evpn_onprem_appliance_evpn_peer: "{{ hostvars[infra_relay_host].private_ip if tunnel.type == 'ipsec' else tunnel.cloud_ip }}"

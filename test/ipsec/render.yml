@@ -1,0 +1,108 @@
+---
+# Controller-only regression of the actual IPsec pair inventory and shared templates.
+- name: Validate the IPsec pair inputs
+  ansible.builtin.import_playbook: ../../ansible/playbooks/validate_inputs.yml
+
+- name: Render both IPsec appliances
+  hosts: onprem_appliances
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../../ansible/roles/evpn_onprem_appliance/vars/main.yml
+  vars:
+    _evpn_onprem_appliance_ipsec_peers: >-
+      {%- set peers = [] -%}
+      {%- for t in evpn_onprem_appliance_ipsec.tunnels -%}
+      {%- set _ = peers.append({'aws_inside_ip': t.inside_cidr | ansible.utils.ipmath(1),
+                               'cgw_inside_ip': t.inside_cidr | ansible.utils.ipmath(2), 'aws_bgp_asn': t.aws_bgp_asn}) -%}
+      {%- endfor -%}
+      {{ peers }}
+    _frr: "{{ lookup('ansible.builtin.template', '../../ansible/roles/evpn_onprem_appliance/templates/frr-onprem-appliance.conf.j2') }}"
+    _nm: "{{ lookup('ansible.builtin.template', '../../ansible/roles/evpn_onprem_appliance/templates/nmstate.yml.j2') | from_yaml }}"
+    _ipsec: "{{ lookup('ansible.builtin.template', '../../ansible/roles/evpn_onprem_appliance/templates/ega-aws.conf.j2') }}"
+  tasks:
+    - name: Select the IPsec uplinks before creating the VTEP or tunnels
+      ansible.builtin.include_role:
+        name: "{{ playbook_dir }}/../../ansible/roles/evpn_onprem_appliance"
+        tasks_from: preflight
+
+    - name: Require a shared ES and anycast gateway with independent VTEPs and VPNs
+      ansible.builtin.assert:
+        that:
+          - groups.onprem_appliances | length == 2
+          - _evpn_onprem_appliance_uplinks == ['ipsec1', 'ipsec2']
+          - "'cloud_ip' not in tunnel"
+          - "'interface trunk-bond1\n evpn mh es-id 1\n evpn mh es-sys-mac 02:65:67:61:00:01' in _frr"
+          - "'interface ipsec1\n evpn mh uplink' in _frr"
+          - "'interface ipsec2\n evpn mh uplink' in _frr"
+          - _frr | regex_findall('evpn mh uplink') | length == 2
+          - "'leftupdown=\"/bin/sh /etc/ipsec.d/ega-aws-link\"' in _ipsec"
+          - "('neighbor 10.100.0.1 update-source ' ~ tunnel.onprem_ip) in _frr"
+          - "'neighbor 10.100.0.1 activate' not in _frr.split('address-family ipv4 unicast')[1].split('exit-address-family')[0]"
+          - "('ip prefix-list EGA-AWS-OUT seq 5 permit ' ~ tunnel.network_cidr) in _frr"
+          - "('leftid=' ~ evpn_onprem_appliance_ipsec.customer_gateway_ip) in _ipsec"
+          - "'conn ega-aws-1' in _ipsec and 'conn ega-aws-2' in _ipsec"
+          - _nm.interfaces | selectattr('name', 'equalto', 'ega-vtep') | map(attribute='type') | list == ['dummy']
+          - _nm.interfaces | selectattr('name', 'equalto', 'trunk-bond1') | map(attribute='type') | list == ['bond']
+          - "'02:00:5e:00:00:01' in (_nm | to_json)"
+          - "'02:65:67:61:00:01' in (_nm | to_json)"
+
+    - name: Require both underlay sessions with this appliance's customer gateway ASN
+      ansible.builtin.assert:
+        that:
+          - item.cgw_bgp_asn == bgp.onprem_asn
+          - "('neighbor ' ~ (item.inside_cidr | ansible.utils.ipmath(1)) ~ ' remote-as 64512') in _frr"
+          - "('right=' ~ item.outside_ip) in _ipsec"
+      loop: "{{ evpn_onprem_appliance_ipsec.tunnels }}"
+      loop_control:
+        label: "{{ item.inside_cidr }}"
+      no_log: true
+
+- name: Render the relay and workload routes
+  hosts: cloud_infra:cloud_workload
+  gather_facts: false
+  tasks:
+    - name: Resolve the relay's inventory peers
+      ansible.builtin.include_role:
+        name: "{{ playbook_dir }}/../../ansible/roles/evpn_cloud_infra"
+        tasks_from: onprem_peers
+
+    - name: Require independent EVPN peers and every appliance ASN at the workload
+      vars:
+        _relay: "{{ lookup('ansible.builtin.template', '../../ansible/roles/evpn_cloud_infra/templates/frr-infra-relay.conf.j2') }}"
+        _workload: "{{ lookup('ansible.builtin.template', '../../test/ansible/roles/evpn_cloud_workload/templates/frr-workload-vtep.conf.j2') }}"
+      ansible.builtin.assert:
+        that:
+          - "('neighbor ' ~ hostvars[item].tunnel.onprem_ip ~ ' remote-as ' ~ hostvars[item].bgp.onprem_asn) in _relay"
+          - "('neighbor ' ~ hostvars[item].tunnel.onprem_ip ~ ' attribute-unchanged next-hop') in _relay"
+          - "('route-target import ' ~ hostvars[item].bgp.onprem_asn ~ ':10100') in _workload"
+      loop: "{{ groups.onprem_appliances }}"
+
+- name: Render the four-tunnel AWS endpoint
+  hosts: localhost
+  gather_facts: false
+  vars:
+    evpn_aws_vpn_sim_vpns: "{{ groups.onprem_appliances | map('extract', hostvars, 'evpn_onprem_appliance_ipsec') | list }}"
+    _responder: "{{ lookup('ansible.builtin.template', '../../test/ansible/roles/evpn_aws_vpn_sim/templates/ipsec.conf.j2') }}"
+    _tgw: "{{ lookup('ansible.builtin.template', '../../test/ansible/roles/evpn_aws_vpn_sim/templates/frr.conf.j2') }}"
+  tasks:
+    - name: Require the pair's physical links and independent AWS return routes
+      vars:
+        _topology: "{{ (lookup('ansible.builtin.file', '../e2e/topology/ipsec.clab.yml') | from_yaml).topology }}"
+      ansible.builtin.assert:
+        that:
+          - "['appliance-a:eth1', 'edge-host:eth1'] in (_topology.links | map(attribute='endpoints') | list)"
+          - "['appliance-b:eth1', 'edge-host:eth2'] in (_topology.links | map(attribute='endpoints') | list)"
+          - _topology.nodes | dict2items | map(attribute='value.mgmt-ipv4') | unique | length == 6
+          - hostvars['appliance-a'].tunnel.network_cidr == '10.44.44.1/32'
+          - hostvars['appliance-b'].tunnel.network_cidr == '10.44.44.5/32'
+
+    - name: Require four independent tunnels and two customer gateway ASNs
+      ansible.builtin.assert:
+        that:
+          - evpn_aws_vpn_sim_vpns | map(attribute='customer_gateway_ip') | unique | length == 2
+          - evpn_aws_vpn_sim_vpns | map(attribute='tunnels') | flatten | map(attribute='inside_cidr') | unique | length == 4
+          - _responder | regex_findall('(?m)^conn ega-aws-sim-') | length == 4
+          - "'ipsec-interface=4' in _responder"
+          - "'neighbor 169.254.10.2 remote-as 65044' in _tgw"
+          - "'neighbor 169.254.12.2 remote-as 65045' in _tgw"

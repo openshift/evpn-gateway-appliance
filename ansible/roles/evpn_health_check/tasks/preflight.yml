@@ -1,0 +1,77 @@
+---
+# Internet-mode transports leave a smaller inner MTU, and no MTU/MSS controls exist yet.
+- name: "PREFLIGHT: Require acknowledgment of internet-mode limits"
+  ansible.builtin.assert:
+    # The argument spec's bool also takes y and t, which the bool filter reads as false.
+    that: evpn_health_check_accept_internet_mode_limits is ansible.builtin.truthy(convert_bool=true)
+    fail_msg: >-
+      tunnel.type {{ tunnel.type }} crosses the internet: workload packets above
+      {{ _evpn_health_check_workload_mtu_budget[tunnel.type] }} bytes are not supported (dropped or fragmented, untested;
+      no MSS clamping yet), and latency and loss follow the internet path.
+      {{ 'WireGuard is for development and test only. ' if tunnel.type == 'wireguard' else '' }}Set
+      evpn_health_check_accept_internet_mode_limits to true to accept these limits.
+  when: tunnel.type in ['wireguard', 'ipsec']
+
+# Unset (0): read the stretches' CUDNs on the controller, as evpn_cloud_infra discovers peers. A CUDN without
+# its own mtu uses the cluster's clusterNetworkMTU, and so does a stretch with no CUDN yet. Per host, since
+# hosts can differ in their setting and stretches.
+- name: Discover the workload MTU from the cluster
+  when:
+    - tunnel.type in ['wireguard', 'ipsec']
+    - evpn_health_check_workload_mtu | int == 0
+  delegate_to: localhost
+  become: false
+  block:
+    - name: Read the cluster network MTU
+      kubernetes.core.k8s_info:
+        api_version: config.openshift.io/v1
+        kind: Network
+        name: cluster
+      register: _evpn_health_check_cluster_network
+
+    - name: Require the cluster's network configuration
+      ansible.builtin.assert:
+        that: _evpn_health_check_cluster_network.resources | length == 1
+        fail_msg: the cluster has no config.openshift.io Network named cluster
+        quiet: true
+
+    - name: Read the ClusterUserDefinedNetworks
+      kubernetes.core.k8s_info:
+        api_version: k8s.ovn.org/v1
+        kind: ClusterUserDefinedNetwork
+      register: _evpn_health_check_cudns
+
+    - name: Take the largest stretch MTU
+      vars:
+        _cluster_mtu: "{{ _evpn_health_check_cluster_network.resources[0].status.clusterNetworkMTU | int }}"
+        # Each stretch's VNI is 10000 + its VLAN, as the appliance and relay configure it.
+        _mtus: >-
+          {%- set out = [] -%}
+          {%- for s in stretches | default([]) -%}
+          {%- set m = _evpn_health_check_cudns.resources | selectattr('spec.network.evpn.macVRF.vni', 'defined')
+                | selectattr('spec.network.evpn.macVRF.vni', 'equalto', 10000 + s.vlan | int)
+                | map(attribute='spec.network.layer2.mtu', default=_cluster_mtu) | map('int') | list -%}
+          {%- set _ = out.append((m or [_cluster_mtu | int]) | max) -%}
+          {%- endfor -%}
+          {{ out }}
+      ansible.builtin.set_fact:
+        _evpn_health_check_discovered_mtu: "{{ (_mtus or [_cluster_mtu | int]) | max }}"
+  rescue:
+    - name: Report that the workload MTU could not be read
+      ansible.builtin.fail:
+        msg: >-
+          Could not read the workload MTU from the cluster: {{ ansible_failed_result.msg }}.
+          Set evpn_health_check_workload_mtu to the workload (CUDN and on-premises VLAN) IP MTU.
+
+- name: "PREFLIGHT: Require the workload MTU to fit the transport"
+  when: tunnel.type in ['wireguard', 'ipsec']
+  vars:
+    _mtu: "{{ (evpn_health_check_workload_mtu | int) or (_evpn_health_check_discovered_mtu | default(0) | int) }}"
+  ansible.builtin.assert:
+    that: 576 <= _mtu | int <= _evpn_health_check_workload_mtu_budget[tunnel.type]
+    fail_msg: >-
+      The workload (CUDN and on-premises VLAN) IP MTU is {{ _mtu }}
+      ({{ 'evpn_health_check_workload_mtu' if evpn_health_check_workload_mtu | int else 'from the cluster' }});
+      it must be from 576 (the CUDN API's minimum) to the {{ tunnel.type }} budget of
+      {{ _evpn_health_check_workload_mtu_budget[tunnel.type] }} bytes (the transport's inner MTU minus 50 bytes of VXLAN).
+      Lower the CUDNs' and on-premises VLANs' MTU to fit, and evpn_health_check_workload_mtu if set.

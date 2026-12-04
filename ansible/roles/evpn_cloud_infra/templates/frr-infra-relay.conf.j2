@@ -23,6 +23,9 @@ router bgp {{ bgp.infra_asn }}
 {% for peer in _evpn_cloud_infra_onprem_peers %}
  neighbor {{ peer.ip }} remote-as {{ peer.asn }}
  neighbor {{ peer.ip }} description {{ peer.name }}
+{% if tunnel.type == 'ipsec' %}
+ neighbor {{ peer.ip }} ebgp-multihop 4
+{% endif %}
 {% if peer.bfd %}
  neighbor {{ peer.ip }} bfd
 {% endif %}
@@ -34,10 +37,12 @@ router bgp {{ bgp.infra_asn }}
   neighbor {{ hostvars[host].private_ip }} activate
   neighbor {{ hostvars[host].private_ip }} soft-reconfiguration inbound
 {% endfor %}
+{% if tunnel.type != 'ipsec' %}
 {% for peer in _evpn_cloud_infra_onprem_peers %}
   neighbor {{ peer.ip }} activate
   neighbor {{ peer.ip }} soft-reconfiguration inbound
 {% endfor %}
+{% endif %}
  exit-address-family
  !
  address-family l2vpn evpn
