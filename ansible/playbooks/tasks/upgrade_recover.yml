@@ -1,0 +1,54 @@
+---
+- name: Require a fresh fabric check on every serving peer before recovery
+  ansible.builtin.include_role:
+    name: evpn_health_check
+  when: inventory_hostname != _evpn_turn
+
+- name: Roll back the active peer after the serving fleet passes
+  when: inventory_hostname == _evpn_turn
+  vars:
+    evpn_health_check_retries: 12
+  block:
+    - name: Refuse to roll back an unrelated boot or discard staged work
+      ansible.builtin.import_tasks: upgrade_verify_slots.yml
+      vars:
+        _evpn_expected_booted: "{{ _evpn_upgrade_staged.image }}"
+        _evpn_expected_rollback: "{{ _evpn_upgrade_previous.image }}"
+        _evpn_slot_error: Cannot safely roll back this peer. Inspect its bootc deployment slots. No further peers will be upgraded.
+
+    - name: Queue the original deployment
+      ansible.builtin.command: bootc rollback
+      changed_when: true
+
+    - name: Inspect the queued rollback
+      ansible.builtin.import_tasks: upgrade_status.yml
+
+    - name: Verify that the original deployment is selected for the next boot
+      ansible.builtin.assert:
+        that:
+          - _evpn_upgrade_status.rollbackQueued is true
+          - _evpn_upgrade_status.rollback.image.imageDigest == _evpn_upgrade_previous.image.imageDigest
+          - _evpn_upgrade_status.rollback.image.image.image == _evpn_upgrade_previous.image.image.image
+          - _evpn_upgrade_status.staged is none
+
+    - name: Reboot into the original deployment and wait for the appliance
+      ansible.builtin.reboot:
+        reboot_timeout: 600
+
+    - name: Verify that the original image is running again
+      ansible.builtin.import_tasks: upgrade_verify_slots.yml
+      vars:
+        _evpn_expected_booted: "{{ _evpn_upgrade_previous.image }}"
+        _evpn_expected_rollback: "{{ _evpn_upgrade_staged.image }}"
+        _evpn_slot_error: Rollback did not restore the original image. Recover this appliance before proceeding.
+
+    - name: Wait for fabric health on the restored deployment
+      ansible.builtin.import_role:
+        name: evpn_health_check
+
+    - name: Stop the rollout after verified recovery
+      ansible.builtin.fail:
+        msg: >-
+          Post-upgrade health check failed on {{ inventory_hostname }}.
+          Rollback verified on {{ inventory_hostname }}: {{ _evpn_upgrade_previous.image.imageDigest }}.
+          No further peers will be upgraded.

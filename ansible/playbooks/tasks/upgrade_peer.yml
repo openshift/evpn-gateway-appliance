@@ -1,0 +1,50 @@
+---
+- name: Require fresh health results before rebooting
+  block:
+    - name: Require every serving peer to have passed this turn's post-stage check
+      ansible.builtin.assert:
+        that:
+          - item in ansible_play_hosts
+          - hostvars[item]._evpn_upgrade_serving_for | default('') == _evpn_turn
+        fail_msg: "Cannot confirm fabric health on {{ item }}. Cancel the staged deployment."
+      loop: "{{ groups['evpn_upgrade_peers'] | difference([inventory_hostname]) }}"
+  rescue:
+    - name: Cancel the owned stage and stop the rollout
+      ansible.builtin.include_tasks: upgrade_cancel.yml
+
+- name: Re-read boot selection immediately before rebooting
+  ansible.builtin.import_tasks: upgrade_status.yml
+
+- name: Require the original and candidate deployments to remain selected
+  ansible.builtin.assert:
+    that:
+      - _evpn_upgrade_status.booted.image == _evpn_upgrade_previous.image
+      - _evpn_upgrade_status.booted.ostree | default(none) == _evpn_upgrade_previous.ostree | default(none)
+      - _evpn_upgrade_status.booted.composefs | default(none) == _evpn_upgrade_previous.composefs | default(none)
+      - _evpn_upgrade_status.staged == _evpn_upgrade_staged
+      - _evpn_upgrade_status.rollbackQueued is false
+    fail_msg: Bootc selection changed before reboot. Inspect bootc status. No cleanup was attempted.
+
+- name: Reboot into the staged image and wait for the appliance
+  ansible.builtin.reboot:
+    reboot_timeout: 600
+
+- name: Verify the requested image booted and the original deployment remains available
+  ansible.builtin.import_tasks: upgrade_verify_slots.yml
+  vars:
+    _evpn_expected_booted: "{{ _evpn_upgrade_staged.image }}"
+    _evpn_expected_rollback: "{{ _evpn_upgrade_previous.image }}"
+    _evpn_slot_error: Unexpected deployment after reboot. Inspect bootc status before recovery.
+
+- name: Validate fabric convergence on the new deployment
+  vars:
+    evpn_health_check_retries: 12
+  block:
+    - name: Wait for fabric health on the new deployment
+      ansible.builtin.import_role:
+        name: evpn_health_check
+
+  rescue:
+    - name: Mark this peer as needing recovery
+      ansible.builtin.set_fact:
+        _evpn_upgrade_recovery_needed: true

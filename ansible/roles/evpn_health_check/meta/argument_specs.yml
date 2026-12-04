@@ -9,6 +9,10 @@ argument_specs:
         safe to run against all hosts.
       - Workload peers are read from the cloud_workload inventory group.
     options:
+      evpn_health_check_retries:
+        type: int
+        default: 0
+        description: Number of five-second retries for probes without their own convergence polling.
       stretches:
         type: list
         elements: dict

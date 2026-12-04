@@ -1,0 +1,51 @@
+---
+- name: Recheck fabric health on the peers that will keep serving
+  ansible.builtin.include_role:
+    name: evpn_health_check
+  when:
+    - inventory_hostname != _evpn_turn
+    - hostvars[_evpn_turn]._evpn_upgrade_needed
+
+- name: Activate only the peer whose turn it is
+  when: inventory_hostname == _evpn_turn
+  block:
+    - name: Recheck bootc immediately before this peer's turn
+      ansible.builtin.import_tasks: upgrade_status.yml
+
+    - name: Stop if another deployment changed the preflight state
+      ansible.builtin.assert:
+        that:
+          - _evpn_upgrade_status.booted.image == _evpn_upgrade_previous.image
+          - _evpn_upgrade_status.booted.ostree | default(none) == _evpn_upgrade_previous.ostree | default(none)
+          - _evpn_upgrade_status.booted.composefs | default(none) == _evpn_upgrade_previous.composefs | default(none)
+          - _evpn_upgrade_status.staged is none
+          - _evpn_upgrade_status.rollbackQueued is false
+        fail_msg: Boot state changed since preflight. Inspect this appliance before continuing.
+
+    - name: Stage and verify the candidate
+      ansible.builtin.include_tasks: upgrade_stage.yml
+      when: _evpn_upgrade_needed
+
+- name: Verify each serving peer after staging finishes
+  when:
+    - inventory_hostname != _evpn_turn
+    - hostvars[_evpn_turn]._evpn_upgrade_needed
+  any_errors_fatal: false
+  block:
+    - name: Check the serving peer's fabric health
+      ansible.builtin.include_role:
+        name: evpn_health_check
+
+    - name: Record the successful serving check for this turn
+      ansible.builtin.set_fact:
+        _evpn_upgrade_serving_for: "{{ _evpn_turn }}"
+
+- name: Activate and validate the staged peer
+  ansible.builtin.include_tasks: upgrade_peer.yml
+  when:
+    - inventory_hostname == _evpn_turn
+    - _evpn_upgrade_needed
+
+- name: Resolve recovery requested by this turn before proceeding
+  ansible.builtin.include_tasks: upgrade_recover.yml
+  when: hostvars[_evpn_turn]._evpn_upgrade_recovery_needed | default(false)
