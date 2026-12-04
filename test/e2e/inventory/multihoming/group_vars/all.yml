@@ -26,3 +26,15 @@ stretches:
     subnet: 10.42.3.0/24
     onprem_gateway: 10.42.3.1
     cloud_gateway: 10.42.3.2
+
+# Shared DX VTEP network; the second appliance overrides its address and transit next hop.
+tunnel:
+  type: direct-connect
+  mtu_mode: safe
+  onprem_ip: 10.44.44.1
+  network_cidr: 10.44.44.0/24
+  next_hop: 10.99.0.1
+
+# This lane emulates DX without AWS; real active-active DX remains unqualified (CORENET-7502).
+evpn_health_check_dx_telemetry: false
+evpn_health_check_workload_mtu: 1500

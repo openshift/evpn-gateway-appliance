@@ -1,4 +1,12 @@
 ---
+- name: Refuse unqualified DX multihoming with AWS telemetry
+  ansible.builtin.assert:
+    that: groups.get('onprem_appliances', []) | length < 2
+    fail_msg: DX multihoming with AWS telemetry is not yet qualified.
+  when:
+    - tunnel.type == 'direct-connect'
+    - evpn_health_check_dx_telemetry is ansible.builtin.truthy(convert_bool=true)
+
 - name: Resolve relay on-prem peers
   ansible.builtin.include_role:
     name: evpn_cloud_infra
@@ -8,13 +16,16 @@
 # Health checks run on all hosts, but tasks are conditional on group membership.
 
 # Resolve the workload peers when none are known yet (deploy flow or static
-# inventory); once one host has discovered them, the rest skip.
+# inventory); once one host has discovered them, the rest skip. The relay
+# hosts discover them, or the appliances in a run without the relay.
 - name: Discover OCP frr-k8s workload peers
   ansible.builtin.include_role:
     name: evpn_cloud_infra
     tasks_from: discover_peers
   when:
-    - "'cloud_infra' in group_names"
+    - >-
+      'cloud_infra' in group_names or
+      ansible_play_hosts_all | intersect(groups['cloud_infra'] | default([])) | length == 0
     - groups['cloud_workload'] | default([]) | length == 0
 
 # ═══════════════════════════════════════════════════════════════
@@ -58,12 +69,13 @@
 
 # One snapshot per summary; the checks below assert against it. Poll until
 # every required peer converges; a failed poll is just "not ready" — the
-# asserts report which peers are missing.
+# asserts report which peers are missing. Only WireGuard's on-prem peer is in
+# the IPv4 unicast summary; the others are EVPN-only.
 - name: "HEALTH [infra]: BGP sessions are Established"
   vars:
     _evpn_health_check_peers: >-
-      {{ (_evpn_cloud_infra_onprem_peers | map(attribute='ip') | list)
-         + (groups['cloud_workload'] | default([]) | map('extract', hostvars, 'private_ip') | list) }}
+      {{ ((_evpn_cloud_infra_onprem_peers | map(attribute='ip') | list) if tunnel.type == 'wireguard' else [])
+         + _evpn_health_check_workload_ips }}
   ansible.builtin.command: podman exec frr vtysh -c "show bgp summary json"
   register: _evpn_health_check_bgp_summary
   until: >-
@@ -81,8 +93,7 @@
 - name: "HEALTH [infra]: EVPN prefixes are received"
   vars:
     _evpn_health_check_peers: >-
-      {{ (_evpn_cloud_infra_onprem_peers | map(attribute='ip') | list)
-         + (groups['cloud_workload'] | default([]) | map('extract', hostvars, 'private_ip') | list) }}
+      {{ (_evpn_cloud_infra_onprem_peers | map(attribute='ip') | list) + _evpn_health_check_workload_ips }}
   ansible.builtin.command: podman exec frr vtysh -c "show bgp l2vpn evpn summary json"
   register: _evpn_health_check_evpn_summary
   until: >-
@@ -112,7 +123,8 @@
 - name: "HEALTH [infra]: Every on-prem peer is established and advertising EVPN prefixes"
   ansible.builtin.assert:
     that:
-      - (_evpn_health_check_bgp_summary.stdout | from_json).ipv4Unicast.peers.get(item.ip, {}).get('state') == 'Established'
+      - tunnel.type != 'wireguard' or (_evpn_health_check_bgp_summary.stdout | from_json).ipv4Unicast.peers.get(item.ip, {}).get('state') == 'Established'
+      - (_evpn_health_check_evpn_summary.stdout | from_json).peers.get(item.ip, {}).get('state') == 'Established'
       - (_evpn_health_check_evpn_summary.stdout | from_json).peers.get(item.ip, {}).get('pfxRcd', 0) | int > 0
     fail_msg: "On-prem peer {{ item.name }} ({{ item.ip }}) is down or has advertised no EVPN prefixes."
   loop: "{{ _evpn_cloud_infra_onprem_peers }}"
@@ -139,6 +151,26 @@
   failed_when: _evpn_health_check_vxlan_ifaces.rc != 0 or _evpn_health_check_vxlan_ifaces.stdout_lines | length > 0
   when: "'cloud_infra' in group_names"
 
+# The appliance's ping (direct_connect.yml) proves only the on-prem to cloud direction, since echo
+# replies leave with DF clear. Probe the cloud to on-prem direction from the relay, through the same
+# TGW and circuit as the workload's VXLAN: 1522 bytes of ICMP payload + 28 bytes of headers.
+- name: "HEALTH [infra]: Direct Connect return path carries 1550-byte packets"
+  ansible.builtin.command: ping -c 3 -W 2 -I {{ private_ip }} -M do -s 1522 {{ item }}
+  loop: >-
+    {{ groups['onprem_appliances'] | default([]) | map('extract', hostvars)
+       | map(attribute='tunnel', default=tunnel) | map(attribute='onprem_ip') | unique | list }}
+  # Every reply, as on the appliance (direct_connect.yml).
+  environment:
+    LC_ALL: C
+  changed_when: false
+  register: _evpn_health_check_dx_return_ping
+  until: _evpn_health_check_dx_return_ping.rc == 0 and ' 0% packet loss' in _evpn_health_check_dx_return_ping.stdout
+  retries: 6
+  delay: 5
+  when:
+    - "'cloud_infra' in group_names"
+    - tunnel.type == 'direct-connect'
+
 # ═══════════════════════════════════════════════════════════════
 # On-prem appliance checks
 # ═══════════════════════════════════════════════════════════════
@@ -159,7 +191,21 @@
     p=d['ipv4Unicast']['peers']['{{ tunnel.cloud_ip }}'];
     assert p['state']=='Established', f'state={p[\"state\"]}'"
   changed_when: false
-  when: "'onprem_appliances' in group_names"
+  when:
+    - "'onprem_appliances' in group_names"
+    - tunnel.type == 'wireguard'
+
+- name: Check on-prem IPsec health
+  ansible.builtin.include_tasks: ipsec.yml
+  when:
+    - "'onprem_appliances' in group_names"
+    - tunnel.type == 'ipsec'
+
+- name: Check on-prem Direct Connect health
+  ansible.builtin.include_tasks: direct_connect.yml
+  when:
+    - "'onprem_appliances' in group_names"
+    - tunnel.type == 'direct-connect'
 
 - name: "HEALTH [onprem]: remote VTEP present per VNI"
   ansible.builtin.shell: >
@@ -172,4 +218,8 @@
   loop: "{{ stretches }}"
   loop_control:
     label: "VNI {{ 10000 + item.vlan }} ({{ item.name }})"
+  when: "'onprem_appliances' in group_names"
+
+- name: Record the loss and RTT baseline to the workload VTEP
+  ansible.builtin.include_tasks: baseline.yml
   when: "'onprem_appliances' in group_names"

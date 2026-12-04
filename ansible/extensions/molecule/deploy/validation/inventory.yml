@@ -12,11 +12,16 @@ all:
       type: "{{ _transport | default('direct-connect') }}"
       onprem_ip: "{{ _onprem_ip | default('10.44.44.1') }}"
       cloud_ip: 10.44.44.2
+      next_hop: 10.99.0.1
+    evpn_health_check_dx_telemetry: false
     _valid_bgp: {onprem_asn: 65044, infra_asn: 65100, workload_asn: 65200}
     bgp: "{{ _valid_bgp }}"
     _valid_stretches:
       - {vlan: 100, name: production, subnet: 10.42.1.0/24, onprem_gateway: 10.42.1.1}
     stretches: "{{ _valid_stretches }}"
+    evpn_onprem_appliance_ipsec: {}
+    evpn_health_check_accept_internet_mode_limits: true
+    evpn_health_check_workload_mtu: 1300
   children:
     cloud_infra:
       hosts:

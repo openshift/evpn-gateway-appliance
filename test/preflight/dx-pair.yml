@@ -1,0 +1,31 @@
+---
+# Controller-only DX inventory checks, including under --limit relay; no target is contacted.
+all:
+  vars:
+    ansible_connection: local
+    tunnel:
+      type: direct-connect
+      mtu_mode: safe
+      onprem_ip: 10.44.44.1
+      network_cidr: 10.44.44.0/24
+      next_hop: 10.99.0.1
+    evpn_health_check_workload_mtu: 1500
+    evpn_health_check_dx_telemetry: false
+    bgp: {onprem_asn: 65044, infra_asn: 65100, workload_asn: 65200}
+    stretches: []
+  children:
+    cloud_infra:
+      hosts:
+        relay:
+          private_ip: 10.100.0.1
+    onprem_appliances:
+      hosts:
+        appliance-a: {}
+        appliance-b:
+          tunnel:
+            type: direct-connect
+            mtu_mode: safe
+            onprem_ip: "{{ second_vtep | default('10.44.44.5') }}"
+            network_cidr: "{{ second_network | default('10.44.44.0/24') }}"
+            next_hop: "{{ second_next_hop | default('10.99.0.5') }}"
+          bgp: {onprem_asn: 65045, infra_asn: 65100, workload_asn: 65200}

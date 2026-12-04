@@ -31,3 +31,14 @@
   loop: "{{ stretches }}"
   loop_control:
     label: "{{ item.cloud_gateway }} → {{ item.onprem_gateway }}"
+
+# Echo replies leave with DF clear, so the appliance's ping (evpn_health_check's direct_connect.yml) proves only the
+# forward path: probe the return path the same way, 1522 bytes of ICMP payload + 28 bytes of headers.
+- name: "HEALTH [workload]: Direct Connect return path carries 1550-byte packets"
+  ansible.builtin.command: ping -c 3 -W 2 -I {{ private_ip }} -M do -s 1522 {{ tunnel.onprem_ip }}
+  changed_when: false
+  register: _evpn_cloud_workload_dx_return_ping
+  until: _evpn_cloud_workload_dx_return_ping.rc == 0
+  retries: 6
+  delay: 5
+  when: tunnel.type == 'direct-connect'

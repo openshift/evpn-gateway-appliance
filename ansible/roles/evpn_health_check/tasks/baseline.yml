@@ -1,0 +1,51 @@
+---
+# Loss and RTT from the VTEP address to each workload VTEP (the cloud_workload peers).
+- name: "HEALTH [onprem]: Require workload VTEPs to measure"
+  ansible.builtin.assert:
+    that: _evpn_health_check_workload_ips | length > 0
+    fail_msg: >-
+      No cloud_workload peers to measure loss and RTT to: none were discovered from the cluster or listed in
+      the inventory.
+    quiet: true
+
+- name: "HEALTH [onprem]: Measure loss and RTT to each workload VTEP"
+  ansible.builtin.command: ping -q -c 20 -i 0.2 -W 2 -I {{ tunnel.onprem_ip }} {{ item }}
+  loop: "{{ _evpn_health_check_workload_ips }}"
+  register: _evpn_health_check_baseline
+  # The loss and RTT are parsed from ping's English summary.
+  environment:
+    LC_ALL: C
+  changed_when: false
+  failed_when: false
+
+- name: Record the baseline
+  when: not ansible_check_mode
+  vars:
+    _evpn_health_check_samples: >-
+      {%- set out = {} -%}
+      {%- for r in _evpn_health_check_baseline.results | default([]) -%}
+      {%- set _ = out.update({r.item: {
+            'loss_percent': r.stdout | default('') | regex_findall('([0-9.]+)% packet loss') | first | default('100'),
+            'average_rtt_ms': r.stdout | default('') | regex_findall('= [0-9.]+/([0-9.]+)/') | first | default('inf')}}) -%}
+      {%- endfor -%}
+      {{ out }}
+  block:
+    # Kept in the run's statistics (AAP job artifacts) as well as printed.
+    - name: "HEALTH [onprem]: Keep loss and RTT to the workload VTEPs"
+      ansible.builtin.set_stats:
+        data:
+          # One template, since set_stats does not template keys.
+          evpn_health_check_baseline: "{{ {inventory_hostname: _evpn_health_check_samples} }}"
+
+    - name: "HEALTH [onprem]: Record loss and RTT to each workload VTEP"
+      ansible.builtin.assert:
+        that: _sample.loss_percent | float < 100
+        fail_msg: >-
+          No reply from the workload VTEP {{ item.item }} to {{ tunnel.onprem_ip }}.
+          {{ item.stderr | default('') | trim }}
+        success_msg: "Baseline to {{ item.item }}: loss {{ _sample.loss_percent }}%, average RTT {{ _sample.average_rtt_ms }} ms"
+      vars:
+        _sample: "{{ _evpn_health_check_samples[item.item] }}"
+      loop: "{{ _evpn_health_check_baseline.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item }}"

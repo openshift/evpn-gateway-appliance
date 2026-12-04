@@ -2,7 +2,9 @@
 
 Deploys and configures the EVPN Gateway Appliance (EGA) fabric: the on-prem
 appliance, the AWS infra/workload relays, and the BGP EVPN sessions
-connecting them, using FRR and (dev/test only) WireGuard.
+connecting them, using FRR over WireGuard (development/test only), an AWS
+Site-to-Site IPsec VPN with on-prem Libreswan (`tunnel.type: ipsec`, not yet qualified)
+or the customer's AWS Direct Connect (`tunnel.type: direct-connect`, not yet qualified).
 
 Collection FQCN: `network.evpn_gateway`.
 
@@ -29,6 +31,7 @@ playbooks/
 ├── deploy.yml                      Deploy the relay and the on-prem appliance
 ├── validate_inputs.yml             Check appliance and relay inputs without deploying
 ├── health-check.yml                Validation only
+├── preflight.yml                   Read-only transport checks (deploy.yml runs them first)
 ├── provision-aws.yml               Provision AWS infra, update inventory
 ├── teardown.yml                    Remove appliance/relay/VTEP configuration
 └── teardown-aws.yml                Destroy AWS infrastructure (irreversible)
@@ -66,19 +69,24 @@ The machine running these playbooks needs:
 - **ansible-core** — declared minimum 2.16 (`meta/runtime.yml`); CI tests 2.21 on
   Python 3.12 (`Dockerfile.ci`).
 - **Collections** — the Quick start command installs this collection and resolves
-  `galaxy.yml`'s dependencies from Hub: ansible.utils, ansible.posix, amazon.aws,
+  `galaxy.yml`'s dependencies from Hub: ansible.utils >=6.0.2, ansible.posix, amazon.aws >=9.0.0,
   containers.podman, kubernetes.core.
 - **Python** — 3.12 is the current CI-tested controller baseline. A supported
   ansible-core/Python/AAP matrix remains to be defined. Install `boto3`/`botocore`
-  for the amazon.aws modules and `netaddr` for the ansible.utils IP filters:
-  `pip install -r requirements.txt`.
+  for the amazon.aws modules, `awscli` for `evpn_aws_infra`'s AWS CLI calls and
+  `netaddr` for the ansible.utils IP filters: `pip install -r requirements.txt`.
 - **System** — `wireguard-tools` (the WireGuard key pair is generated on the
   control node); see `bindep.txt`.
 - **AWS** — credentials available in your environment for
   `provision-aws.yml`/`teardown-aws.yml`, e.g.
-  `source <(aws configure export-credentials --format env)`.
+  `source <(aws configure export-credentials --format env)` with AWS CLI v2 (the `awscli`
+  that `requirements.txt` installs is v1, so run it outside that environment).
   Provisioning runs locally without Ansible privilege escalation, using the
   controller account's credential provider chain.
+  IPsec deploy/health checks also need AWS read access unless the handoff is supplied and telemetry disabled;
+  see [VPN handoff and status](roles/evpn_aws_infra/README.md#read-only-vpn-handoff-tasks_from-vpn_handoff).
+  Direct Connect deploy/health checks need AWS read access unless `evpn_health_check_dx_telemetry` is false;
+  see [Direct Connect checks](roles/evpn_aws_infra/README.md#read-only-direct-connect-checks-tasks_from-dx_status).
 - **SSH** — the EC2 key pair named by `evpn_aws_infra_ssh_key_name` must exist in AWS, with
   its private key available to your environment (e.g. loaded into ssh-agent).
 - **Kubernetes** — a kubeconfig on the controller, plus
@@ -107,6 +115,27 @@ ansible-playbook playbooks/deploy.yml
 ansible-playbook playbooks/health-check.yml
 ```
 
+For the AWS Site-to-Site VPN, set `tunnel.type: ipsec` and
+`evpn_aws_infra_vpn_customer_gateway_ip` (the appliance's static public IPv4
+address) before provisioning, then run the same playbooks. To tear down, run
+`teardown.yml` before `teardown-aws.yml`. Provisioning is not rerunnable, so to
+change transport, tear down and provision again.
+Two appliances form one multihoming Ethernet Segment pair: distinct VTEP addresses and
+`bgp.onprem_asn` values, a shared ESI and anycast gateways, and one shared edge L2 through LACP.
+Each retains its own customer gateway and VPN connection (two tunnels); advertise distinct
+VTEP networks inside the shared `tunnel.network_cidr`. The workload imports every appliance ASN. Without `inventory/hosts.yml`,
+the generated inventory makes the control node the appliance. For a remote appliance,
+write that inventory before the first provision, listing it under `onprem_appliances`.
+Keep per-host settings in `inventory/host_vars/<host>.yml`; provisioning preserves only
+`ansible_host`, `ansible_connection` and `trunk_interface`.
+
+For Direct Connect, list the appliance under `onprem_appliances` in `inventory/hosts.yml` (other host settings in
+`host_vars/`), and set `tunnel.type: direct-connect`, `tunnel.mtu_mode: safe`, `tunnel.next_hop`,
+`evpn_aws_infra_dx_gateway_id` and `evpn_health_check_workload_mtu` in `group_vars/all.yml`, before provisioning. Direct Connect supports one appliance;
+the appliance and customer-router requirements are in the [`evpn_onprem_appliance`
+README](roles/evpn_onprem_appliance/README.md#aws-direct-connect-tunneltype-direct-connect). To tear down, run
+`teardown.yml` before `teardown-aws.yml`.
+
 ## Teardown
 
 Use the deployment inventory to remove the appliance and relay configuration:
@@ -117,8 +146,8 @@ ansible-playbook network.evpn_gateway.teardown -i /path/to/inventory
 ```
 
 Teardown returns FRR to a minimal configuration while leaving its service enabled
-and running. It stops and disables the deployment's WireGuard tunnel, removes its
-configuration, and removes appliance-owned networking. Monitoring is unchanged.
+and running. It stops and disables any deployment WireGuard tunnel, removes any appliance-owned
+AWS IPsec (Libreswan) connections and their configuration, and removes appliance-owned networking. Monitoring is unchanged.
 Teardown is safe to repeat or run after a partial deployment. It does not change
 the OCP workload peers. Standalone dev/test VTEPs are managed separately by the
 test collection's teardown playbook.
@@ -140,6 +169,11 @@ ones (`tunnel`, `bgp`, `stretches`) are normally set once in
   (disposable labs only). See that role's README.
 - **`evpn_aws_infra_aws_region`** — cross-check it matches the region you intend to
   provision in.
+- **`evpn_health_check_workload_mtu`** (every transport): your CUDN/VLAN IP MTU. Unset (0), the
+  preflight reads it from the cluster on the control node, as peer discovery does, and fails if it cannot.
+- **`evpn_health_check_accept_internet_mode_limits`** must be `true` for WireGuard or
+  IPsec. Set both in `group_vars/all.yml`, which provisioning reads on the control node. See the
+  [`evpn_health_check` README](roles/evpn_health_check/README.md#transport-preflight-tasks_from-preflight).
 
 ## Input validation
 
@@ -197,10 +231,11 @@ Still open, and **not** resolved by this change (see linked docs for
 ownership):
 
 - No real BGP inbound/outbound policy (route-maps/prefix-lists/route-target
-  filtering) — only a defensive `maximum-prefix` backstop. Needs
+  filtering) — only a defensive `maximum-prefix` backstop; IPsec underlay IPv4 uses prefix lists. Needs
   Networking to design the actual policy
   (source-audit.md §1, "No BGP policy or limits").
-- `evpn_aws_infra` requires the AWS CLI on the control node.
+- `evpn_aws_infra`, including `teardown-aws.yml` for every transport, needs the AWS CLI, which
+  AAP's supported EE lacks.
 - The image's exporters bind loopback and are unauthenticated; scraping them from another
   host is not supported yet.
 - Hosts without the appliance image, such as `provision-aws.yml`'s CentOS cloud routers,

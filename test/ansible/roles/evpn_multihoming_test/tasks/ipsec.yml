@@ -1,0 +1,151 @@
+---
+- name: Add the simulated AWS endpoint for this health-check invocation
+  ansible.builtin.add_host:
+    name: tgw
+    ansible_host: "{{ evpn_aws_vpn_sim_management_ip }}"
+
+- name: Require both appliances in the segment before injecting the fault
+  ansible.builtin.include_tasks: multihoming_recovery.yml
+
+- name: Remove only appliance A's two tunnels at the AWS endpoint
+  block:
+    # The simulator numbers connections in inventory order: A has 1/2, B has 3/4.
+    # Delete, rather than down, prevents the initiator from reconnecting during the fault.
+    - name: Delete both Libreswan responders for appliance A
+      ansible.builtin.command: timeout 15 ipsec auto --delete ega-aws-sim-{{ item }}
+      delegate_to: tgw
+      loop: [1, 2]
+      changed_when: true
+
+    - name: Wait for both appliance Child SAs to disappear
+      ansible.builtin.command: timeout 10 ipsec trafficstatus
+      delegate_to: appliance-a
+      register: evpn_multihoming_test_failed_sas
+      changed_when: false
+      retries: 45
+      delay: 2
+      until:
+        - evpn_multihoming_test_failed_sas.rc == 0
+        - evpn_multihoming_test_failed_sas.stdout is not search('"ega-aws-[12]"')
+
+    - name: Require FRR to request access protodown from tunnel tracking
+      ansible.builtin.command: podman exec frr vtysh -c "show evpn json"
+      delegate_to: appliance-a
+      register: evpn_multihoming_test_tunnel_tracking
+      changed_when: false
+      retries: 15
+      delay: 1
+      until:
+        - (evpn_multihoming_test_tunnel_tracking.stdout | from_json).uplinkConfigCount == 2
+        - (evpn_multihoming_test_tunnel_tracking.stdout | from_json).uplinkActiveCount == 0
+        - "'uplinkDown' in (evpn_multihoming_test_tunnel_tracking.stdout | from_json).protodownReasons | default([])"
+
+    - name: Stop appliance A's pluto while AWS is unreachable
+      ansible.builtin.systemd:
+        name: ipsec.service
+        state: stopped
+      delegate_to: appliance-a
+
+    # A graceful stop deletes pluto-owned links. Seed real XFRM links as left by a crash;
+    # starting with missing links only tests Libreswan's newly created, DOWN interfaces.
+    - name: Seed stale XFRM uplinks while pluto is stopped
+      ansible.builtin.shell: |
+        if ! ip link show dev ipsec{{ item }} >/dev/null 2>&1; then
+          ip link add dev ipsec{{ item }} type xfrm if_id {{ item }}
+        fi
+        ip link set dev ipsec{{ item }} up
+      delegate_to: appliance-a
+      loop: [1, 2]
+      changed_when: true
+
+    - name: Require both stale links to be UP XFRM interfaces with the expected IDs
+      ansible.builtin.command: ip -d -j link show dev ipsec{{ item }}
+      delegate_to: appliance-a
+      loop: [1, 2]
+      register: evpn_multihoming_test_stale_link
+      changed_when: false
+      vars:
+        link: "{{ evpn_multihoming_test_stale_link.stdout | from_json | first }}"
+      failed_when: >-
+        evpn_multihoming_test_stale_link.rc != 0 or 'UP' not in link.flags or
+        link.linkinfo.info_kind != 'xfrm' or link.linkinfo.info_data.if_id | int(base=0) != item
+
+    - name: Require FRR to see both stale uplinks active before starting pluto
+      ansible.builtin.command: podman exec frr vtysh -c "show evpn json"
+      delegate_to: appliance-a
+      register: evpn_multihoming_test_tunnel_tracking
+      changed_when: false
+      retries: 15
+      delay: 1
+      until:
+        - (evpn_multihoming_test_tunnel_tracking.stdout | from_json).uplinkConfigCount == 2
+        - (evpn_multihoming_test_tunnel_tracking.stdout | from_json).uplinkActiveCount == 2
+
+    - name: Start appliance A's pluto with stale UP links while AWS is unreachable
+      ansible.builtin.systemd:
+        name: ipsec.service
+        state: started
+      delegate_to: appliance-a
+
+    - name: Require FRR uplinks down and access protodown after starting without AWS
+      ansible.builtin.command: podman exec frr vtysh -c "show evpn json"
+      delegate_to: appliance-a
+      register: evpn_multihoming_test_tunnel_tracking
+      changed_when: false
+      retries: 15
+      delay: 1
+      until:
+        - (evpn_multihoming_test_tunnel_tracking.stdout | from_json).uplinkConfigCount == 2
+        - (evpn_multihoming_test_tunnel_tracking.stdout | from_json).uplinkActiveCount == 0
+        - "'uplinkDown' in (evpn_multihoming_test_tunnel_tracking.stdout | from_json).protodownReasons | default([])"
+
+    - name: Require appliance A's Ethernet links to remain administratively up before simulating protodown
+      ansible.builtin.command: ip -j link show {{ item }}
+      delegate_to: appliance-a
+      loop: [eth0, eth1]
+      register: evpn_multihoming_test_ethernet_link
+      changed_when: false
+      failed_when: "evpn_multihoming_test_ethernet_link.rc != 0 or 'UP' not in (evpn_multihoming_test_ethernet_link.stdout | from_json | first).flags"
+
+    # The lab veth does not enforce protodown. Check FRR's request before
+    # manually disconnecting the access link to complete the outage, as in the link-failure test.
+    - name: Take the appliance access link down
+      ansible.builtin.command: ip link set dev {{ access_link }} down
+      delegate_to: appliance-a
+      changed_when: true
+
+    - name: Verify convergence and traffic through the surviving appliance
+      ansible.builtin.include_tasks: multihoming_failover.yml
+  always:
+    - name: Restore the appliance access link
+      ansible.builtin.command: ip link set dev {{ access_link }} up
+      delegate_to: appliance-a
+      changed_when: true
+
+    - name: Restore both Libreswan responders even if a fault assertion fails
+      ansible.builtin.command: timeout 15 ipsec auto --replace ega-aws-sim-{{ item }}
+      delegate_to: tgw
+      loop: [1, 2]
+      changed_when: true
+
+    - name: Ensure appliance A's pluto is started even if stale-link setup fails
+      ansible.builtin.systemd:
+        name: ipsec.service
+        state: started
+      delegate_to: appliance-a
+
+    - name: Reinitiate both appliance tunnels after restoring the responders
+      ansible.builtin.command: timeout 60 ipsec auto --up ega-aws-{{ item }}
+      delegate_to: appliance-a
+      loop: [1, 2]
+      changed_when: true
+
+- name: Require the restored appliance, both active next hops and bidirectional traffic
+  ansible.builtin.include_tasks: multihoming_recovery.yml
+
+- name: Require both restored tunnels to have Child SAs and established underlay BGP
+  ansible.builtin.include_role:
+    name: network.evpn_gateway.evpn_health_check
+    tasks_from: ipsec
+    apply:
+      delegate_to: appliance-a
