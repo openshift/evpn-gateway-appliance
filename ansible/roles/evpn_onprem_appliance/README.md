@@ -34,7 +34,7 @@ left unset — only override them if your VPC/pod-network CIDRs differ.
   `templates/frr-onprem-appliance.conf.j2`.
 - One appliance in `onprem_appliances` uses single-link mode. Two appliances
   use all-active multihoming and require an upstream LACP-capable Ethernet
-  Segment. The role creates persistent NetworkManager bond and member profiles.
+  Segment. The role creates a persistent NetworkManager bond profile.
 - The fixed ESI allows one multihomed appliance pair per EVPN domain. A second
   pair would advertise the same ESI.
 
@@ -42,6 +42,11 @@ Both modes attach fixed-VNI VXLAN interfaces to the shared VLAN-aware bridge
 as access ports. Each gateway SVI lives on the corresponding VLAN interface.
 Multihoming adds the appliance bond and Ethernet Segment configuration and
 uses the shared anycast SVI MAC.
+
+The role manages the physical trunk's NetworkManager profile as
+`ega-trunk-<nic>` in both modes. Applying the role can rename an active profile
+on the selected NIC. Changing `trunk_interface` removes the previously managed
+profile, and teardown removes the active trunk profile. The physical NIC remains.
 
 ## Example
 

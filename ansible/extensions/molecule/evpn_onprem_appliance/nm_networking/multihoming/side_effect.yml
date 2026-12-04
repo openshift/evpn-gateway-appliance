@@ -1,4 +1,16 @@
 ---
+- name: Simulate applying over a previous multihoming deployment
+  hosts: ega-molecule
+  gather_facts: false
+  vars_files:
+    - ../resources/deploy_vars.yml
+  tasks:
+    - name: Restore the old bond-member profile name
+      ansible.builtin.command: >-
+        nmcli connection modify ega-trunk-{{ trunk_interface }}
+        connection.id ega-bond-trunk1-{{ trunk_interface }}
+      changed_when: true
+
 - name: Reconfigure the appliance without its multihoming peer
   ansible.builtin.import_playbook: ../resources/converge.yml
 
@@ -21,8 +33,46 @@
       ansible.builtin.assert:
         that:
           - _trunk.controller == 'trunk-br'
+          - _trunk['profile-name'] == 'ega-trunk-' ~ trunk_interface
           - trunk_interface in _bridge.bridge.port | map(attribute='name') | list
           - _interfaces | selectattr('name', 'equalto', 'trunk-bond1') | list | length == 0
+
+- name: Change the selected trunk and verify profile cleanup
+  hosts: ega-molecule
+  gather_facts: false
+  vars_files:
+    - ../resources/deploy_vars.yml
+  vars:
+    spare_trunk: trunk1
+  tasks:
+    - name: Create a spare trunk device
+      ansible.builtin.command: ip link add {{ spare_trunk }} type veth peer name cpe1
+      changed_when: true
+
+    - name: Mark the spare trunk NetworkManager-managed
+      ansible.builtin.command: nmcli device set {{ spare_trunk }} managed yes
+      changed_when: true
+
+    - name: Move the trunk configuration to the spare device
+      ansible.builtin.include_role:
+        name: network.evpn_gateway.evpn_onprem_appliance
+        tasks_from: nm_networking
+      vars:
+        trunk_interface: "{{ spare_trunk }}"
+
+    - name: List NetworkManager connections after changing the trunk
+      ansible.builtin.command: nmcli -t -f NAME connection show
+      register: _connections
+      changed_when: false
+
+    - name: Assert that only the currently selected trunk profile remains
+      ansible.builtin.assert:
+        that:
+          - ('ega-trunk-' ~ spare_trunk) in _connections.stdout_lines
+          - ('ega-trunk-' ~ trunk_interface) not in _connections.stdout_lines
+
+- name: Move the trunk configuration back to the original device
+  ansible.builtin.import_playbook: ../resources/converge.yml
 
 - name: Apply the product teardown tasks
   ansible.builtin.import_playbook: ../teardown/side_effect.yml

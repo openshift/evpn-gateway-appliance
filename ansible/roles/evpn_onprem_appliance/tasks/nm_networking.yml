@@ -23,23 +23,16 @@
     mode: "0755"
 
 # ── Ownership: find ega-* profiles no longer desired ────────────
-- name: Seed the desired profile names with the trunk bridge profile
+- name: Seed the desired profile names with the trunk and bridge profiles
   ansible.builtin.set_fact:
-    _evpn_onprem_appliance_desired_conns:
-      - ega-bridge-trunk
+    _evpn_onprem_appliance_desired_conns: >-
+      {{ ['ega-bridge-trunk', _evpn_onprem_appliance_trunk_profile] if stretches else [] }}
 
 - name: Add the multihoming bond profile name
   ansible.builtin.set_fact:
     _evpn_onprem_appliance_desired_conns: >-
       {{ _evpn_onprem_appliance_desired_conns + [_evpn_onprem_appliance_bond_profile] }}
-  when: _evpn_onprem_appliance_multihoming
-
-- name: Add multihoming bond-member profile names
-  ansible.builtin.set_fact:
-    _evpn_onprem_appliance_desired_conns: >-
-      {{ _evpn_onprem_appliance_desired_conns +
-         [_evpn_onprem_appliance_bond_profile ~ '-' ~ trunk_interface] }}
-  when: _evpn_onprem_appliance_multihoming
+  when: stretches | length > 0 and _evpn_onprem_appliance_multihoming
 
 - name: Add the per-stretch profile names
   ansible.builtin.set_fact:
@@ -55,17 +48,19 @@
   register: _evpn_onprem_appliance_state
   changed_when: false
 
-# Keep the selected physical trunk when it moves from the bond to trunk-br.
-# The current profile may still carry the role's bond-member name.
+# nmstate renames the selected trunk's active profile. An existing deployment may
+# still have the old bond-member profile name until the first apply.
 - name: Build the absent interface list (our profiles no longer desired)
+  vars:
+    _evpn_onprem_appliance_legacy_trunk_profile: "{{ _evpn_onprem_appliance_bond_profile ~ '-' ~ trunk_interface if stretches else '' }}"
   ansible.builtin.set_fact:
     _evpn_onprem_appliance_absent: >-
       {{ (_evpn_onprem_appliance_state.stdout | from_yaml).interfaces
          | selectattr('profile-name', 'defined')
          | selectattr('profile-name', 'match', '^ega-')
          | rejectattr('profile-name', 'in', _evpn_onprem_appliance_desired_conns)
-         | map(attribute='name')
-         | reject('equalto', trunk_interface if stretches else '') | list }}
+         | rejectattr('profile-name', 'equalto', _evpn_onprem_appliance_legacy_trunk_profile)
+         | map(attribute='name') | list }}
 
 # Explicitly detach a previous trunk only if the desired state will not reattach
 # it as the bridge's trunk port or as a bond member.

@@ -1,9 +1,7 @@
 ---
 # Prepare (shared by all scenarios): present the appliance boot environment (NM, tunnel address, trunk
-# NIC — see present_environment.yml) and plant the reconcile fixtures: a pre-existing profile on the
-# trunk NIC (the 'squatter', standing in for a prod LACP profile) that converge must ADOPT IN PLACE —
-# enslaving it to trunk-br without replacing it — and a stale ega-* orphan (a stretch no longer
-# declared) that converge must prune.
+# NIC — see present_environment.yml) and plant the reconcile fixtures: an active trunk profile
+# that converge adopts under the role-owned name and a stale ega-* orphan that it must prune.
 - name: Prepare
   hosts: all
   gather_facts: false
@@ -13,7 +11,7 @@
     - name: Present the appliance boot environment (NM, tunnel addr, trunk NIC)
       ansible.builtin.include_tasks: present_environment.yml
 
-    - name: Plant a pre-existing profile on the trunk NIC (converge must adopt it in place, not replace it)
+    - name: Plant a pre-existing profile on the trunk NIC
       ansible.builtin.shell: |
         set -e
         nmcli connection show squatter >/dev/null 2>&1 || \

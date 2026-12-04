@@ -1,6 +1,6 @@
 ---
 # Verify the networking contract after converge + reboot: the fabric is up, the trunk NIC's
-# pre-existing profile is preserved (adopted in place, not replaced) while enslaved to trunk-br, the
+# pre-existing profile uses the role-owned name while enslaved to trunk-br, the
 # stale orphan was pruned, and the dispatcher-managed flags are set.
 # Runs after the reboot side_effect, so passing here also proves persistence. Each check captures
 # state (failed_when:false) then asserts with a readable message.
@@ -73,19 +73,21 @@
         label: "vxlan{{ 10000 + item.item.vlan }}"
 
     - name: Query the trunk device's owning connection
-      ansible.builtin.command: nmcli -t -f GENERAL.CONNECTION device show {{ trunk_interface }}
+      ansible.builtin.command: nmcli --get-values GENERAL.CONNECTION device show {{ trunk_interface }}
       register: _owner
       changed_when: false
       failed_when: false
 
-    # The trunk is NOT owned by an ega-* profile: nmstate enslaves it by merging controller into its
-    # pre-existing profile in place. So the owning connection must still be the pre-existing one
-    # (here the 'squatter' fixture, standing in for a prod LACP profile) — a new ega-port-* name here
-    # would mean nmstate REPLACED the profile, losing whatever config (e.g. LACP) it carried.
-    - name: Trunk NIC keeps its pre-existing profile (adopted in place, not replaced)
+    - name: List saved NetworkManager profiles
+      ansible.builtin.command: nmcli -t -f NAME connection show
+      register: _conns
+      changed_when: false
+
+    - name: Trunk NIC uses the role-owned name and the previous name is gone
       ansible.builtin.assert:
-        that: "'squatter' in _owner.stdout"
-        fail_msg: "{{ trunk_interface }} owned by '{{ _owner.stdout }}', expected the pre-existing 'squatter' profile preserved by merge-in-place"
+        that:
+          - _owner.stdout == 'ega-trunk-' ~ trunk_interface
+          - "'squatter' not in _conns.stdout_lines"
 
     - name: Query the stale orphan bridge
       ansible.builtin.command: ip link show br-vni19999

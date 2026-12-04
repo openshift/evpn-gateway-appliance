@@ -1,27 +1,24 @@
 ---
 # Managed by the evpn_onprem_appliance role. Rendered and applied with nmstatectl.
 # nmstate reconciles current -> desired (create/modify/recreate) and verifies.
-# Interface names stay conventional; the profiles we create carry ownership via their NM
-# profile name (ega-*). The trunk itself is NOT owned: we attach it to the vlan-aware trunk
-# bridge as a trunk port. Each fixed-VNI VXLAN is an access port on the shared bridge,
-# and each gateway SVI is a VLAN sub-interface of that bridge. In multihoming mode the
-# role owns the bond profile and configures the shared anycast MAC.
+# Interface names stay conventional; NM profile names (ega-*) mark role ownership.
+# The physical trunk uses the same profile name whether it attaches to the bridge
+# directly or through the multihoming bond. Each fixed-VNI VXLAN is an access port,
+# and each gateway SVI is a VLAN sub-interface of the shared bridge.
 #
 # Two things nmstate cannot express, handled by dispatchers: trunk-br's own VLAN membership
 # and the VXLAN neigh_suppress flag.
 #
 # The desired state is a pure function of `stretches`: with none, the present body is suppressed and only
-# the two companion lists render. _evpn_onprem_appliance_detach lists interfaces enslaved to trunk-br other than the desired
-# trunk; each is detached with controller: "" so nmstate clears the controller from its (foreign, non-ega)
-# profile and persists it. This handles swapping the trunk (detach the old one) and teardown (no desired
-# trunk, so detach all). _evpn_onprem_appliance_absent lists ega-* interfaces no longer desired, marked absent.
+# the two companion lists render. The detach list clears the controller on bridge ports whose
+# profiles will remain. The absent list removes profiles the role owns and no longer needs.
 interfaces:
 {% if stretches | length > 0 %}
-{% if _evpn_onprem_appliance_multihoming %}
   - name: {{ trunk_interface }}
     type: ethernet
     state: up
-    profile-name: {{ _evpn_onprem_appliance_bond_profile }}-{{ trunk_interface }}
+    profile-name: {{ _evpn_onprem_appliance_trunk_profile }}
+{% if _evpn_onprem_appliance_multihoming %}
   - name: {{ _evpn_onprem_appliance_trunk_port }}
     type: bond
     state: up
