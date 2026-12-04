@@ -85,9 +85,6 @@ RUN tmp="$(mktemp -d)" && \
 # exports the base images to tarballs. iproute/iputils/tcpdump/nmap-ncat: dataplane probes.
 RUN dnf install -y podman-remote skopeo openssh-clients iproute iputils tcpdump nmap-ncat && dnf clean all
 
-# containerlab, pinned. 0.81.1 is the latest release as of 2026-10-19.
-RUN bash -c "$(curl -fsSL https://get.containerlab.dev)" -- -v 0.81.1
-
 # Python test toolchain. testinfra pinned to latest (10.2.2, 2026-10-19); pytest pinned
 # conservatively for broad testinfra compatibility. molecule drives the role suite
 # (test/e2e/entrypoint_molecule.sh); 26.9.0 is the release paired with ansible-core 2.21.x. The molecule
@@ -113,23 +110,43 @@ RUN printf 'namespace: stub\nname: stub\nversion: 0.0.0\n' > galaxy.yml && \
     chown -R 1001:0 "$HOME/.ansible" && chmod -R g=u "$HOME/.ansible"
 WORKDIR /
 
-# e2e: kind v0.33.0, kubectl v1.36.1, helm v3.19.0, yq v4.
+# e2e: containerlab v0.81.1, kind v0.33.0, kubectl v1.36.1, helm v3.19.0 and yq v4.44.3 for the
+# build architecture, checked against the hashes each release publishes.
 # The e2e entrypoint needs a podman CLI; the image has podman-remote, so the shim
 # forwards `podman` to the mounted host socket.
-RUN curl -fsSL -o /usr/local/bin/kind \
-        https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64 && \
-    curl -fsSL -o /usr/local/bin/kubectl \
-        https://dl.k8s.io/release/v1.36.1/bin/linux/amd64/kubectl && \
-    curl -fsSL -o /tmp/helm.tgz https://get.helm.sh/helm-v3.19.0-linux-amd64.tar.gz && \
-    tar -C /tmp -xzf /tmp/helm.tgz && \
-    mv /tmp/linux-amd64/helm /usr/local/bin/helm && \
-    curl -fsSL -o /usr/local/bin/yq \
-        https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64 && \
-    rm -rf /tmp/helm.tgz /tmp/linux-amd64 && \
+RUN case "$(uname -m)" in \
+        x86_64) arch=amd64; \
+            clab=1deac43b96b41864d67468d1483e235bf9d6c9d59a95a230fa3e1a5c009e560e; \
+            kind=aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d; \
+            kubectl=629d3f410e09bf49b64ae7079f7f0bda1191efed311f7d37fdbab0ad5b0ec2b7; \
+            helm=a7f81ce08007091b86d8bd696eb4d86b8d0f2e1b9f6c714be62f82f96a594496; \
+            yq=a2c097180dd884a8d50c956ee16a9cec070f30a7947cf4ebf87d5f36213e9ed7 ;; \
+        aarch64) arch=arm64; \
+            clab=cf05fc4720afdc65f002cabc8a93b742f35b1275788046dad9fe78ebf3913018; \
+            kind=20022bee6cfcd5086cb7234d218e3454e6090022f2a8f55d1fa7fcf42c3867a2; \
+            kubectl=59f7ee8e477fae658447607dc3c8790ac17a1b016c01c622c12070e969e2d4e7; \
+            helm=440cf7add0aee27ebc93fada965523c1dc2e0ab340d4348da2215737fc0d76ad; \
+            yq=0e7e1524f68d91b3ff9b089872d185940ab0fa020a5a9052046ef10547023156 ;; \
+        *) echo "unsupported e2e tool architecture" >&2; exit 1 ;; \
+    esac && \
+    tmp="$(mktemp -d)" && \
+    curl -fsSL -o "$tmp/containerlab.rpm" \
+        "https://github.com/srl-labs/containerlab/releases/download/v0.81.1/containerlab_0.81.1_linux_$arch.rpm" && \
+    curl -fsSL -o "$tmp/kind" "https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-$arch" && \
+    curl -fsSL -o "$tmp/kubectl" "https://dl.k8s.io/release/v1.36.1/bin/linux/$arch/kubectl" && \
+    curl -fsSL -o "$tmp/helm.tgz" "https://get.helm.sh/helm-v3.19.0-linux-$arch.tar.gz" && \
+    curl -fsSL -o "$tmp/yq" "https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_$arch" && \
+    printf '%s\n' "$clab  $tmp/containerlab.rpm" "$kind  $tmp/kind" "$kubectl  $tmp/kubectl" \
+        "$helm  $tmp/helm.tgz" "$yq  $tmp/yq" > "$tmp/sha256sums" && \
+    sha256sum -c "$tmp/sha256sums" && \
+    rpm -i "$tmp/containerlab.rpm" && \
+    tar -xzf "$tmp/helm.tgz" -C "$tmp" --strip-components=1 "linux-$arch/helm" && \
+    install -m 0755 "$tmp/kind" "$tmp/kubectl" "$tmp/helm" "$tmp/yq" /usr/local/bin/ && \
+    rm -rf "$tmp" && \
     printf '%s\n' '#!/bin/sh' \
         "exec podman-remote --url \"\${DOCKER_HOST:-unix:///run/podman/podman.sock}\" \"\$@\"" \
         > /usr/local/bin/podman && \
-    chmod +x /usr/local/bin/kind /usr/local/bin/kubectl /usr/local/bin/helm /usr/local/bin/yq /usr/local/bin/podman
+    chmod +x /usr/local/bin/podman
 
 # Chart v1.4.0, the multi-network CRDs, and the frr-k8s manifest; placed in /opt/ega/e2e.
 # Deliberately no RUN heredoc here: OpenShift's Dockerfile rewrite (the base-image
