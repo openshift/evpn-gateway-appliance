@@ -1,9 +1,6 @@
 ---
-# Appliance, relay, and TGW. Workload peers are the kind nodes, filled in by discovery.
-# ega-kind-br is the host bridge for the kind network. tgw eth1 is enslaved to it.
-# The relay link is eth2. The bridge node's post-deploy firewall rules install via
-# the nftables backend (host preloaded with xt_comment and docker's chain layout
-# by run.sh / setup-cluster.sh).
+# Two multihomed appliances and two route relays. The relays share the appliance
+# underlay and each has a routed link through the TGW to the kind nodes.
 name: ega-kind
 
 mgmt:
@@ -24,28 +21,94 @@ topology:
   nodes:
     ega-kind-br:
       kind: bridge
-    appliance:
+    appliance-a:
       mgmt-ipv4: 172.20.20.11
-    relay:
+      exec:
+        - touch /run/ostree-booted
+        - timeout 20 bash -c 'until nmcli dev set eth2 managed no; do sleep 1; done'
+        - ip addr replace 10.44.44.1/24 dev eth2
+        - ip link set eth2 up
+        - ip route replace 10.89.0.0/24 via 10.44.44.2
+        - ip route replace 10.89.0.0/24 via 10.44.44.3 metric 20
+    appliance-b:
       mgmt-ipv4: 172.20.20.12
+      exec:
+        - touch /run/ostree-booted
+        - timeout 20 bash -c 'until nmcli dev set eth2 managed no; do sleep 1; done'
+        - ip addr replace 10.44.44.5/24 dev eth2
+        - ip link set eth2 up
+        - ip route replace 10.89.0.0/24 via 10.44.44.2
+        - ip route replace 10.89.0.0/24 via 10.44.44.3 metric 20
+    relay-a:
+      mgmt-ipv4: 172.20.20.13
       binds:
         - ./nm-unmanaged-data.conf:/etc/NetworkManager/conf.d/99-ega-unmanaged-data.conf:ro
       exec:
-        - ip addr add 10.100.0.1/24 dev eth1
+        - touch /run/ostree-booted
+        - ip addr replace 10.44.44.2/24 dev eth1
+        - ip addr replace 10.100.0.1/30 dev eth2
         - ip link set eth1 up
+        - ip link set eth2 up
         - ip route replace 10.89.0.0/24 via 10.100.0.2
+    relay-b:
+      mgmt-ipv4: 172.20.20.14
+      binds:
+        - ./nm-unmanaged-data.conf:/etc/NetworkManager/conf.d/99-ega-unmanaged-data.conf:ro
+      exec:
+        - touch /run/ostree-booted
+        - ip addr replace 10.44.44.3/24 dev eth1
+        - ip addr replace 10.100.1.1/30 dev eth2
+        - ip link set eth1 up
+        - ip link set eth2 up
+        - ip route replace 10.89.0.0/24 via 10.100.1.2
+    edge-host:
+      mgmt-ipv4: 172.20.20.15
+      binds:
+        - ./nm-unmanaged-data.conf:/etc/NetworkManager/conf.d/99-ega-unmanaged-data.conf:ro
+      exec:
+        - ip link add edge-bond type bond mode 802.3ad
+        - ip link set edge-bond type bond lacp_rate fast miimon 100 min_links 1 xmit_hash_policy layer3+4
+        - ip link add edge-br type bridge vlan_filtering 1
+        - ip link set edge-br up
+        - bash -ec 'for i in eth1 eth2; do ip link set "$i" down; ip link set "$i" master edge-bond; ip link set "$i" up; done'
+        - ip link set edge-bond up
+        - ip link set edge-bond master edge-br
+        - bridge vlan add vid 100 dev edge-bond
+        - bridge vlan add vid 100 dev edge-br self
+        - ip link add link edge-br name edge-br.100 type vlan id 100
+        - ip link set edge-br.100 address 02:00:5e:00:10:10
+        - ip addr add 10.42.1.10/24 dev edge-br.100
+        - ip link set edge-br.100 up
     tgw:
-      mgmt-ipv4: 172.20.20.13
+      mgmt-ipv4: 172.20.20.16
       binds:
         - ./nm-unmanaged-data.conf:/etc/NetworkManager/conf.d/99-ega-unmanaged-data.conf:ro
       exec:
         - sysctl -w net.ipv4.ip_forward=1
         - sysctl -w net.ipv4.conf.all.forwarding=1
-        - ip addr add 10.89.0.2/24 dev eth1
+        - ip addr replace 10.89.0.2/24 dev eth1
+        - ip addr replace 10.100.0.2/30 dev eth2
+        - ip addr replace 10.100.1.2/30 dev eth3
         - ip link set eth1 up
-        - ip addr add 10.100.0.2/24 dev eth2
         - ip link set eth2 up
+        - ip link set eth3 up
         - ip route replace 10.44.44.0/24 via 10.100.0.1
+        - ip route replace 10.44.44.0/24 via 10.100.1.1 metric 20
+    underlay-switch:
+      mgmt-ipv4: 172.20.20.17
+      binds:
+        - ./nm-unmanaged-data.conf:/etc/NetworkManager/conf.d/99-ega-unmanaged-data.conf:ro
+      exec:
+        - ip link add br-underlay type bridge
+        - bash -ec 'for i in eth1 eth2 eth3 eth4; do ip link set "$i" master br-underlay; ip link set "$i" up; done'
+        - ip link set br-underlay up
   links:
     - endpoints: ["tgw:eth1", "ega-kind-br:tgw-eth1"]
-    - endpoints: ["tgw:eth2", "relay:eth1"]
+    - endpoints: ["tgw:eth2", "relay-a:eth2"]
+    - endpoints: ["tgw:eth3", "relay-b:eth2"]
+    - endpoints: ["appliance-a:eth1", "edge-host:eth1"]
+    - endpoints: ["appliance-b:eth1", "edge-host:eth2"]
+    - endpoints: ["appliance-a:eth2", "underlay-switch:eth1"]
+    - endpoints: ["appliance-b:eth2", "underlay-switch:eth2"]
+    - endpoints: ["relay-a:eth1", "underlay-switch:eth3"]
+    - endpoints: ["relay-b:eth1", "underlay-switch:eth4"]

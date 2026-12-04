@@ -1,0 +1,41 @@
+---
+- name: Limit cloud infra to two relays
+  ansible.builtin.assert:
+    that: groups.get('cloud_infra', []) | length <= 2
+    fail_msg: Define at most two relays in cloud_infra.
+
+- name: Validate the two-relay inventory
+  when: groups.get('cloud_infra', []) | length == 2
+  block:
+    - name: Require both relays to use the fabric transport and ASNs
+      vars:
+        _evpn_cloud_infra_relay: "{{ hostvars[item] }}"
+      ansible.builtin.assert:
+        that:
+          - tunnel.type != 'wireguard'
+          - _evpn_cloud_infra_relay.tunnel.type | default('') == tunnel.type
+          - _evpn_cloud_infra_relay.bgp.infra_asn | default(0) | int == bgp.infra_asn | int
+          - _evpn_cloud_infra_relay.bgp.workload_asn | default(0) | int == bgp.workload_asn | int
+        fail_msg: Two relays require a shared routed transport and matching infra and workload ASNs.
+      loop: "{{ groups['cloud_infra'] }}"
+
+    - name: Require plain IPv4 addresses on both sides of each relay
+      vars:
+        _evpn_cloud_infra_relay: "{{ hostvars[item] }}"
+        _evpn_cloud_infra_relay_cloud_ip: "{{ _evpn_cloud_infra_relay.tunnel.cloud_ip | default('') }}"
+        _evpn_cloud_infra_relay_private_ip: "{{ _evpn_cloud_infra_relay.private_ip | default('') }}"
+      ansible.builtin.assert:
+        that:
+          - _evpn_cloud_infra_relay_cloud_ip | ansible.utils.ipv4('address') == _evpn_cloud_infra_relay_cloud_ip
+          - _evpn_cloud_infra_relay_private_ip | ansible.utils.ipv4('address') == _evpn_cloud_infra_relay_private_ip
+        fail_msg: Set plain IPv4 tunnel.cloud_ip and private_ip for each relay in cloud_infra.
+      loop: "{{ groups['cloud_infra'] }}"
+
+    - name: Require distinct relay addresses on each side
+      vars:
+        _evpn_cloud_infra_relay_hosts: "{{ groups['cloud_infra'] }}"
+      ansible.builtin.assert:
+        that:
+          - _evpn_cloud_infra_relay_hosts | map('extract', hostvars, ['tunnel', 'cloud_ip']) | unique | length == 2
+          - _evpn_cloud_infra_relay_hosts | map('extract', hostvars, 'private_ip') | unique | length == 2
+        fail_msg: Each relay must have a distinct tunnel.cloud_ip and a distinct private_ip.

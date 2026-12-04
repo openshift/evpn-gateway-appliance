@@ -142,3 +142,6 @@
          and _evpn_cloud_infra_appliances | map('extract', hostvars, ['tunnel', 'onprem_ip']) | unique | length == 2
          and _evpn_cloud_infra_appliances | map('extract', hostvars, ['bgp', 'onprem_asn']) | map('int') | unique | length == 2)
     fail_msg: Provide one appliance or two multihoming appliances with distinct addresses and ASNs on a routed transport.
+
+- name: Validate the relay inventory
+  ansible.builtin.import_tasks: validate_relay_inventory.yml

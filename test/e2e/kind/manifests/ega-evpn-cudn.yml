@@ -18,6 +18,7 @@ spec:
         - 10.42.1.0/24
       reservedSubnets:
         - 10.42.1.1/32
+        - 10.42.1.10/32
       infrastructureSubnets:
         - 10.42.1.240/28
       defaultGatewayIPs:

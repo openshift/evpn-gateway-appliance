@@ -92,6 +92,25 @@ direction. The earlier appliance plan proposed a shared ASN with direct iBGP or
 `allowas-in`. With unique ASNs, the relay preserves the original VTEP next hops and
 neither appliance needs a direct peer session or relaxed AS-path loop checks.
 
+## CORENET-7503 end-to-end HA
+
+The `kind` scenario connects a multihomed pair of appliances and a shared LACP
+edge to two EVPN relays. The relays reach OVN-Kubernetes and FRR-K8s through the
+emulated transit gateway. The production playbook discovers the workload VTEPs
+from Kubernetes and checks the sessions to both relays before the outage test.
+
+The test stops FRR on each relay in turn while the underlay continues forwarding.
+It waits for both appliances and all workload speakers to converge through the
+surviving relay, which must receive EVPN prefixes from all of them. It then
+requires five successful pings in each direction between the edge and a pod on
+the VLAN 100 stretch. FRR is restored and its EVPN prefixes must return before
+the next outage. The emulated `multihoming` scenario retains its detailed
+access-link and appliance failure checks.
+
+```bash
+sudo EGA_SCENARIOS=kind test/e2e/run.sh
+```
+
 ## Layout
 
 ```text
@@ -106,7 +125,7 @@ test/
     entrypoint_molecule.sh  molecule in-container steps: test selected scenarios
     topology/
       emulated.clab.yml   the emulated fabric
-      kind.clab.yml       appliance, relay, and TGW attached to the kind network bridge
+      kind.clab.yml       multihomed appliances and dual relays with a kind workload
     inventory/
       emulated/           e2e Ansible inventory + group_vars for the emulated fabric
       kind/               e2e Ansible inventory + group_vars for the kind scenario

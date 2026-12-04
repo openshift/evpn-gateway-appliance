@@ -1,5 +1,5 @@
 ---
-# eBGP from frr-k8s (ASN 65200) to the relay. setup-cluster.sh replaces RELAY_PRIVATE_IP.
+# eBGP from frr-k8s (ASN 65200) to both routed relay addresses.
 apiVersion: frrk8s.metallb.io/v1beta1
 kind: FRRConfiguration
 metadata:
@@ -15,7 +15,19 @@ spec:
         prefixes:
           - 10.42.0.0/16
         neighbors:
-          - address: RELAY_PRIVATE_IP
+          - address: 10.100.0.1
+            asn: 65100
+            ebgpMultiHop: true
+            toReceive:
+              allowed:
+                prefixes:
+                  - prefix: 10.42.0.0/16
+                    ge: 24
+            toAdvertise:
+              allowed:
+                prefixes:
+                  - 10.42.0.0/16
+          - address: 10.100.1.1
             asn: 65100
             ebgpMultiHop: true
             toReceive:

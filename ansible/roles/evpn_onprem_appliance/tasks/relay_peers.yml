@@ -1,0 +1,23 @@
+---
+- name: Validate the relay inventory
+  ansible.builtin.include_role:
+    name: evpn_cloud_infra
+    tasks_from: validate_relay_inventory
+
+# A single relay can use a different interface address for each appliance.
+# A relay pair uses the two relay host addresses shared by both appliances.
+- name: Resolve the appliance's relay peer addresses
+  vars:
+    _evpn_onprem_appliance_relay_hosts: "{{ groups.get('cloud_infra', []) }}"
+  ansible.builtin.set_fact:
+    _evpn_onprem_appliance_relay_peers: >-
+      {{ (_evpn_onprem_appliance_relay_hosts | map('extract', hostvars, ['tunnel', 'cloud_ip']) | list)
+         if _evpn_onprem_appliance_relay_hosts | length == 2 else [tunnel.cloud_ip] }}
+
+- name: Validate the appliance's endpoints against the relay inventory
+  when: groups.get('cloud_infra', []) | length == 2
+  ansible.builtin.assert:
+    that:
+      - tunnel.cloud_ip in _evpn_onprem_appliance_relay_peers
+      - tunnel.onprem_ip not in _evpn_onprem_appliance_relay_peers
+    fail_msg: Set tunnel.cloud_ip to one relay address and tunnel.onprem_ip to a distinct appliance address.

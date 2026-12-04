@@ -72,3 +72,37 @@
         fail_msg: >-
           The shared IPsec selector did not pass preflight and reach the SSH safety barrier:
           {{ _shared_transport_deploy.stdout }} {{ _shared_transport_deploy.stderr }}
+
+    - name: Validate relay HA inventory through the product preflight
+      vars:
+        _relay_cases:
+          - {name: valid relay pair, args: {}, expected: ""}
+          - name: WireGuard relay pair
+            args: {_relay_test_transport: wireguard}
+            expected: Two relays require a shared routed transport
+          - name: shared appliance-facing address
+            args: {_relay_b_cloud_ip: 10.44.44.2}
+            expected: Each relay must have a distinct tunnel.cloud_ip
+          - name: shared workload-facing address
+            args: {_relay_b_private_ip: 10.100.0.1}
+            expected: Each relay must have a distinct tunnel.cloud_ip
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ playbook_dir }}/relay_inventory.yml"
+          - network.evpn_gateway.validate_inputs
+          - --extra-vars
+          - "{{ item.args | to_json }}"
+      environment:
+        ANSIBLE_NOCOLOR: "1"
+        ANSIBLE_STDOUT_CALLBACK: default
+      loop: "{{ _relay_cases }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: _relay_preflight
+      changed_when: false
+      failed_when: >-
+        (_relay_preflight.rc != 0 and not item.expected) or
+        (item.expected | length > 0 and
+         (_relay_preflight.rc == 0 or item.expected not in (_relay_preflight.stdout ~ _relay_preflight.stderr)))

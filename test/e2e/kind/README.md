@@ -1,9 +1,9 @@
 # Kind scenario assets
 
-The `kind` e2e scenario proves the production path for real: the cloud infra
-role discovers frr-k8s pods from a Kubernetes API and the relay reaches BGP
-Established with every kind node. The kind nodes are the unmanaged VTEP for
-the production CUDN.
+The `kind` e2e scenario exercises an HA fabric with two multihomed appliances,
+two EVPN relays and an OVN-Kubernetes workload. The cloud infra role discovers
+frr-k8s pods from the Kubernetes API so both relays can peer with every kind
+node. The kind nodes are the unmanaged VTEPs for the production CUDN.
 
 Select it with `EGA_SCENARIOS=kind` (or let the default discovery run it
 alongside `emulated`). `scenarios/kind.env` defines its topology
@@ -32,11 +32,9 @@ image is `quay.io/metallb/frr-k8s:main`. `setup-cluster.sh` applies
 `manifests/frrconfiguration.yml` after the speakers are up, then the VTEP,
 the production CUDN, and the route advertisement.
 
-Containerlab runs the appliance, the relay (`10.100.0.1`), and the transit
-gateway. The transit gateway's eth1 is attached to the `ega-kind-br` bridge.
-The relay routes `10.89.0.0/24` at the gateway. `group_vars` sets
-`workload_vpc_cidr` to that prefix. The deploy skips the nodes' post-deploy
-stage (see the topology header). The scenario's playbooks run
-`network.evpn_gateway_test.simulate` so the appliance gets `trunk0`, then
-`network.evpn_gateway.deploy`, which discovers the frr-k8s pods in
-`frr-k8s-system` (`frr_kubernetes_namespace` in the kind group_vars).
+Containerlab runs the appliance pair, both relays, the LACP edge and the transit
+gateway. The relays use their appliance-facing addresses on the shared routed
+underlay and their distinct private IPs to peer with FRR-K8s through the transit
+gateway. The production deployment runs before the test stops and restores FRR
+on each relay. The test checks EVPN convergence and sends traffic in both
+directions between the edge and the CUDN probe pod.

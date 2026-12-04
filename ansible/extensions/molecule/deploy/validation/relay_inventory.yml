@@ -1,0 +1,28 @@
+---
+all:
+  vars:
+    tunnel: "{{ _relay_tunnel }}"
+    _relay_tunnel:
+      type: "{{ _relay_test_transport | default('direct-connect') }}"
+      onprem_ip: 10.44.44.1
+      cloud_ip: 10.44.44.2
+      port: 51820
+    bgp:
+      onprem_asn: 65044
+      infra_asn: 65100
+      workload_asn: 65200
+    infra_relay_host: relay-a
+    trunk_interface: eth1
+    stretches:
+      - {vlan: 100, name: production, subnet: 10.42.1.0/24, onprem_gateway: 10.42.1.1}
+  children:
+    onprem_appliances:
+      hosts:
+        appliance:
+    cloud_infra:
+      hosts:
+        relay-a:
+          private_ip: 10.100.0.1
+        relay-b:
+          private_ip: "{{ _relay_b_private_ip | default('10.100.1.1') }}"
+          tunnel: "{{ _relay_tunnel | combine({'cloud_ip': _relay_b_cloud_ip | default('10.44.44.3')}) }}"

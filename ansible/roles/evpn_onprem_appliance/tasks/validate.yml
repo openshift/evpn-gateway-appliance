@@ -109,6 +109,9 @@
       bgp.max_prefix must be between 1 and 4294967295
       (got {{ _evpn_onprem_appliance_max_prefix | to_json }}).
 
+- name: Resolve and validate relay peers
+  ansible.builtin.import_tasks: relay_peers.yml
+
 # Argument specs accept numeric strings without rewriting role variables. Compare numeric values.
 - name: Require three distinct eBGP ASNs
   ansible.builtin.assert:

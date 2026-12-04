@@ -1,0 +1,167 @@
+---
+- name: Discover the workload speakers and verify baseline traffic
+  hosts: localhost
+  any_errors_fatal: true
+  gather_facts: false
+  vars:
+    ha_kubeconfig: "{{ lookup('ansible.builtin.env', 'KUBECONFIG') }}"
+    ha_relay: "{{ hostvars[groups['cloud_infra'] | first] }}"
+  tasks:
+    - name: Read the running frr-k8s pods
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ ha_kubeconfig }}"
+        api_version: v1
+        kind: Pod
+        namespace: "{{ ha_relay.frr_kubernetes_namespace }}"
+        label_selectors: ["{{ ha_relay.frr_kubernetes_label }}"]
+        field_selectors: [status.phase=Running]
+      register: ha_speakers
+
+    - name: Read the probe pod on the EVPN network
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ ha_kubeconfig }}"
+        api_version: v1
+        kind: Pod
+        namespace: ega-evpn
+        name: ha-probe
+      register: ha_probe
+
+    - name: Check that the cluster has workload speakers and a probe on the stretch
+      ansible.builtin.assert:
+        that:
+          - ha_speakers.resources | length > 0
+          - ha_probe.resources | length == 1
+
+    - name: Read the probe's EVPN network address
+      vars:
+        ha_pod_networks: "{{ ha_probe.resources[0].metadata.annotations['k8s.ovn.org/pod-networks'] | from_json }}"
+      ansible.builtin.set_fact:
+        ha_probe_ip: "{{ ha_pod_networks['ega-evpn/ega-evpn-production'].ip_address | ansible.utils.ipaddr('address') }}"
+
+    - name: Check the probe address belongs to the stretch
+      ansible.builtin.assert:
+        that: ha_probe_ip | ansible.utils.ipaddr(ha_relay.stretches[0].subnet) is truthy
+
+    - name: Wait for baseline traffic across VXLAN
+      ansible.builtin.command:
+        argv: [ping, -I, edge-br.100, -c, "5", -W, "1", "{{ ha_probe_ip }}"]
+      delegate_to: "{{ groups['edge_hosts'] | first }}"
+      register: baseline_traffic
+      until: baseline_traffic.rc == 0 and baseline_traffic.stdout is search(' 0% packet loss')
+      retries: 12
+      delay: 5
+      changed_when: false
+
+- name: Check EVPN and traffic through either relay with both appliances active
+  hosts: cloud_infra
+  serial: 1
+  any_errors_fatal: true
+  become: true
+  gather_facts: false
+  vars:
+    ha_kubeconfig: "{{ lookup('ansible.builtin.env', 'KUBECONFIG') }}"
+    ha_speaker_pods: "{{ hostvars['localhost'].ha_speakers.resources }}"
+    ha_probe_ip: "{{ hostvars['localhost'].ha_probe_ip }}"
+    ha_appliances: "{{ groups['onprem_appliances'] }}"
+    ha_peer_ips: >-
+      {{ (ha_appliances | map('extract', hostvars, ['tunnel', 'onprem_ip']) | list)
+         + (ha_speaker_pods | map(attribute='status.hostIP') | unique | list) }}
+    ha_stopped_relay: "{{ hostvars[inventory_hostname] }}"
+    ha_survivor: "{{ groups['cloud_infra'] | reject('equalto', inventory_hostname) | first }}"
+    ha_zero_loss: '(?:^|\s)0(?:[.]0+)?% packet loss(?:[,\s]|$)'
+  tasks:
+    - name: Exercise one relay FRR outage
+      block:
+        - name: Stop FRR on the selected relay
+          ansible.builtin.systemd:
+            name: frr-container.service
+            state: stopped
+
+        - name: Verify the surviving relay receives EVPN routes from all appliances and workload speakers
+          ansible.builtin.command:
+            argv: [podman, exec, frr, vtysh, -c, show bgp l2vpn evpn summary json]
+          delegate_to: "{{ ha_survivor }}"
+          register: surviving_bgp
+          loop: "{{ ha_peer_ips }}"
+          until: >-
+            surviving_bgp.rc == 0 and
+            (surviving_bgp.stdout | from_json).get('peers', {}).get(item, {}).get('pfxRcd', 0) | int > 0
+          retries: 15
+          delay: 2
+          changed_when: false
+
+        - name: Verify both appliances converge on the surviving relay
+          vars:
+            ha_peers: "{{ (appliance_bgp.stdout | from_json).get('peers', {}) }}"
+          ansible.builtin.command:
+            argv: [podman, exec, frr, vtysh, -c, show bgp l2vpn evpn summary json]
+          delegate_to: "{{ item }}"
+          register: appliance_bgp
+          loop: "{{ ha_appliances }}"
+          until:
+            - appliance_bgp.rc == 0
+            - ha_peers.get(ha_stopped_relay.tunnel.cloud_ip, {}).get('state') != 'Established'
+            - ha_peers.get(hostvars[ha_survivor].tunnel.cloud_ip, {}).get('pfxRcd', 0) | int > 0
+          retries: 15
+          delay: 2
+          changed_when: false
+
+        - name: Verify the workload speakers converge on the surviving relay
+          vars:
+            ha_peers: "{{ (workload_bgp.stdout | from_json).get('peers', {}) }}"
+          kubernetes.core.k8s_exec:
+            kubeconfig: "{{ ha_kubeconfig }}"
+            namespace: "{{ item.metadata.namespace }}"
+            pod: "{{ item.metadata.name }}"
+            container: frr
+            command: vtysh -c "show bgp l2vpn evpn summary json"
+          delegate_to: localhost
+          become: false
+          register: workload_bgp
+          loop: "{{ ha_speaker_pods }}"
+          loop_control:
+            label: "{{ item.metadata.name }}"
+          until:
+            - workload_bgp.rc == 0
+            - ha_peers.get(ha_stopped_relay.private_ip, {}).get('state') != 'Established'
+            - ha_peers.get(hostvars[ha_survivor].private_ip, {}).get('pfxRcd', 0) | int > 0
+          retries: 15
+          delay: 2
+          changed_when: false
+
+        - name: Require zero packet loss from the edge to the pod after convergence
+          ansible.builtin.command:
+            argv: [ping, -I, edge-br.100, -c, "5", -W, "1", "{{ ha_probe_ip }}"]
+          delegate_to: "{{ groups['edge_hosts'] | first }}"
+          register: edge_traffic
+          failed_when: edge_traffic.rc != 0 or edge_traffic.stdout is not search(ha_zero_loss)
+          changed_when: false
+
+        - name: Require zero packet loss from the pod to the edge after convergence
+          kubernetes.core.k8s_exec:
+            kubeconfig: "{{ ha_kubeconfig }}"
+            namespace: ega-evpn
+            pod: ha-probe
+            command: ping -c 5 -W 1 10.42.1.10
+          delegate_to: localhost
+          become: false
+          register: pod_traffic
+          failed_when: pod_traffic.rc != 0 or pod_traffic.stdout is not search(ha_zero_loss)
+          changed_when: false
+      always:
+        - name: Restore FRR on the selected relay
+          ansible.builtin.systemd:
+            name: frr-container.service
+            state: started
+
+        - name: Wait for the restored relay to receive EVPN routes from all peers
+          ansible.builtin.command:
+            argv: [podman, exec, frr, vtysh, -c, show bgp l2vpn evpn summary json]
+          register: recovered_bgp
+          loop: "{{ ha_peer_ips }}"
+          until: >-
+            recovered_bgp.rc == 0 and
+            (recovered_bgp.stdout | from_json).get('peers', {}).get(item, {}).get('pfxRcd', 0) | int > 0
+          retries: 30
+          delay: 2
+          changed_when: false

@@ -24,8 +24,6 @@ kubeconfig="${work_dir}/kubeconfig"
 kind_prefix=10.89.0.0/24
 kind_tgw_ip=10.89.0.2
 kind_bridge=ega-kind-br
-# The relay's infra-VPC address, also in the kind inventory group_vars.
-relay_private_ip=10.100.0.1
 
 teardown() {
 	# Only remove what this run created: the kind network name is fixed, so a
@@ -191,9 +189,7 @@ echo ">> frr-k8s ready"
 rollout frr-k8s-system deployment/frr-k8s-statuscleaner 180s
 rollout frr-k8s-system daemonset/frr-k8s-daemon 180s
 
-sed "s/RELAY_PRIVATE_IP/${relay_private_ip}/g" \
-	"${self_dir}/manifests/frrconfiguration.yml" > "${work_dir}/frrconfiguration.yml"
-kubectl --kubeconfig "$kubeconfig" apply -f "${work_dir}/frrconfiguration.yml"
+kubectl --kubeconfig "$kubeconfig" apply -f "${self_dir}/manifests/frrconfiguration.yml"
 kubectl --kubeconfig "$kubeconfig" -n frr-k8s-system wait --for=condition=Ready pod -l app=frr-k8s --timeout=180s
 
 echo ">> evpn VTEP, network, and route advertisements"
@@ -207,3 +203,5 @@ kubectl --kubeconfig "$kubeconfig" apply \
 kubectl --kubeconfig "$kubeconfig" wait --for=condition=NetworkCreated clusteruserdefinednetwork/ega-evpn-production --timeout=180s
 kubectl --kubeconfig "$kubeconfig" wait --for=condition=Accepted routeadvertisements/ega-evpn-ra --timeout=180s
 echo ">> VTEP accepted, CUDN created, route advertisements accepted"
+kubectl --kubeconfig "$kubeconfig" apply -f "${self_dir}/manifests/ha-probe.yml"
+kubectl --kubeconfig "$kubeconfig" -n ega-evpn wait --for=condition=Ready pod/ha-probe --timeout=180s

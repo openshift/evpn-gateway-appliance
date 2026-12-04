@@ -1,13 +1,6 @@
 ---
-tunnel:
-  type: wireguard
-  mtu_mode: unsafe
-  onprem_ip: 10.44.44.1
-  cloud_ip: 10.44.44.2
-  network_cidr: 10.44.44.0/24
-  port: 51820
-
-infra_relay_host: infra-router
+trunk_interface: eth1
+infra_relay_host: relay-a
 
 infra_vpc_cidr: 10.100.0.0/16
 # Kind bridge prefix. The topology routes this via the TGW, and the VTEP uses it.
