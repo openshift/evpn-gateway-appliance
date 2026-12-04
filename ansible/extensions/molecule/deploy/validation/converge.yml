@@ -42,12 +42,12 @@
 
     # The selector is global, not a per-role capability declaration. Both preflights must accept
     # the same IPsec configuration. /bin/false stops all deployment connections before mutation.
-    - name: Run deployment with one shared IPsec configuration
+    - name: Run deployment with an IPsec multihoming pair
       ansible.builtin.command:
         argv:
           - ansible-playbook
           - -i
-          - "{{ playbook_dir }}/inventory.yml"
+          - "{{ playbook_dir }}/inventory-ipsec.yml"
           - network.evpn_gateway.deploy
           - --extra-vars
           - >-

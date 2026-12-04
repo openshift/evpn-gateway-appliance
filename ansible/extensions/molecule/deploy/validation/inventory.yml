@@ -17,6 +17,7 @@ all:
     _valid_stretches:
       - {vlan: 100, name: production, subnet: 10.42.1.0/24, onprem_gateway: 10.42.1.1}
     stretches: "{{ _valid_stretches }}"
+    evpn_onprem_appliance_ipsec: {}
   children:
     cloud_infra:
       hosts:

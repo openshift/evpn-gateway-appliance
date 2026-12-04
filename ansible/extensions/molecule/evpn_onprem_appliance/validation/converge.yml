@@ -149,31 +149,34 @@
           stretches:
             - {vlan: 100, name: production, subnet: 10.42.1.0/24, onprem_gateway: false}
       - description: an on-prem tunnel address carrying a prefix
-        expect: must be two distinct plain IPv4 addresses
+        expect: tunnel.onprem_ip must be a plain IPv4 address
         vars:
-          tunnel: {type: direct-connect, onprem_ip: 10.44.44.1/24, cloud_ip: 10.44.44.2}
-      - description: a cloud tunnel address carrying a prefix
-        expect: must be two distinct plain IPv4 addresses
+          tunnel: {type: direct-connect, onprem_ip: 10.44.44.1/24}
+      - description: a WireGuard cloud tunnel address carrying a prefix
+        expect: tunnel.cloud_ip must be a plain IPv4 address different from tunnel.onprem_ip
         vars:
-          tunnel: {type: direct-connect, onprem_ip: 10.44.44.1, cloud_ip: 10.44.44.2/24}
-      - description: equal tunnel addresses
-        expect: must be two distinct plain IPv4 addresses
+          tunnel: {type: wireguard, port: 51820, onprem_ip: 10.44.44.1, cloud_ip: 10.44.44.2/24}
+      - description: equal WireGuard tunnel addresses
+        expect: tunnel.cloud_ip must be a plain IPv4 address different from tunnel.onprem_ip
         vars:
-          tunnel: {type: direct-connect, onprem_ip: 10.44.44.1, cloud_ip: 10.44.44.1}
+          tunnel: {type: wireguard, port: 51820, onprem_ip: 10.44.44.1, cloud_ip: 10.44.44.1}
       - description: a tunnel CIDR with host bits set
         expect: canonical IPv4 network
         vars:
           tunnel: {type: direct-connect, onprem_ip: 10.44.44.1, cloud_ip: 10.44.44.2, network_cidr: 10.44.44.1/24}
       - description: a tunnel address outside the tunnel network CIDR
-        expect: must both belong to tunnel.network_cidr
+        expect: must belong to tunnel.network_cidr
         vars:
           tunnel:
             type: direct-connect
             onprem_ip: 10.99.99.1
-            cloud_ip: 10.44.44.2
             network_cidr: 10.44.44.0/24
+      - description: a WireGuard cloud address outside the tunnel network CIDR
+        expect: must belong to tunnel.network_cidr
+        vars:
+          tunnel: {type: wireguard, port: 51820, onprem_ip: 10.44.44.1, cloud_ip: 10.99.99.2, network_cidr: 10.44.44.0/24}
       - description: tunnel addresses outside the omitted CIDR's effective default
-        expect: must both belong to tunnel.network_cidr
+        expect: must belong to tunnel.network_cidr
         vars:
           tunnel: {type: wireguard, port: 51820, onprem_ip: 10.99.99.1, cloud_ip: 10.99.99.2}
       - description: WireGuard port zero
@@ -196,7 +199,7 @@
         stretches:
           - {vlan: 100, name: production, subnet: 10.42.1.0/24, onprem_gateway: 10.42.1.1}
         bgp: {onprem_asn: 65044, infra_asn: 65100, workload_asn: 65200}
-        tunnel: {type: direct-connect, onprem_ip: 10.44.44.1, cloud_ip: 10.44.44.2}
+        tunnel: {type: direct-connect, onprem_ip: 10.44.44.1}
 
     - name: Accept WireGuard defaults and ignore the unused cloud gateway
       ansible.builtin.include_role:
@@ -219,7 +222,7 @@
         trunk_interface: "{{ _valid.trunk_interface }}"
         stretches: "{{ _valid.stretches }}"
         bgp: "{{ _valid.bgp }}"
-        tunnel: {type: ipsec, onprem_ip: 10.44.44.1, cloud_ip: 10.44.44.2}
+        tunnel: {type: ipsec, onprem_ip: 10.44.44.1}
 
     - name: Accept the smallest supported stretch and VLAN and port boundaries
       ansible.builtin.include_role:

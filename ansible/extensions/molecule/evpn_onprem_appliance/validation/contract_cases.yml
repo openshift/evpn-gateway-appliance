@@ -25,10 +25,10 @@ _contract_cases:
     vars:
       tunnel: "{{ _valid.tunnel | dict2items | rejectattr('key', 'equalto', 'onprem_ip') | items2dict }}"
     expect: 'missing required arguments: onprem_ip.*found in tunnel'
-  - description: missing tunnel.cloud_ip
+  - description: missing WireGuard cloud_ip
     vars:
-      tunnel: "{{ _valid.tunnel | dict2items | rejectattr('key', 'equalto', 'cloud_ip') | items2dict }}"
-    expect: 'missing required arguments: cloud_ip.*found in tunnel'
+      tunnel: {type: wireguard, onprem_ip: 10.44.44.1, port: 51820}
+    expect: 'type is wireguard but all of the following are missing: cloud_ip'
   - description: missing WireGuard port
     vars:
       tunnel: {type: wireguard, onprem_ip: 10.44.44.1, cloud_ip: 10.44.44.2}

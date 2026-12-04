@@ -1,0 +1,5 @@
+---
+# Host part of each simulated on-prem VM address in its stretch subnet. Appliances on separate L2 segments that
+# stretch the same VNIs need different values, or their VMs would collide across the stretch.
+evpn_onprem_appliance_sim_vm_host: 10
+evpn_onprem_appliance_sim_bridge: cpe-br
