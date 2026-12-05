@@ -33,5 +33,6 @@ emulated scenario lists a standalone VTEP in `cloud_workload`, runs
 | `network.evpn_gateway_test.deploy_workload` | before `network.evpn_gateway.deploy` | deploy the standalone workload VTEP |
 | `network.evpn_gateway_test.healthcheck` | after the deploy | simulated-host data-plane checks; with a standalone VTEP in cloud_workload, also its workload-side checks |
 | `network.evpn_gateway_test.monitoring` | after `healthcheck` | check that turning frr-metrics off masks it, that it recovers after an FRR crash with FRR's SELinux label, loopback binding, an Established BGP session, received prefixes and that every served `frrk8s_` family is in `monitoring/frrk8s-metrics.txt` |
+| `network.evpn_gateway_test.restart_frr` | after `network.evpn_gateway_test.healthcheck` | restart the appliance's FRR twice, each soon after resetting its BGP sessions, then the relay's twice; after each, wait for the appliance's remote VTEPs and rerun the data-plane checks |
 | `network.evpn_gateway_test.teardown` | on cleanup (non-clab runs) | remove the simulated on-prem environment and the standalone VTEP |
 | `network.evpn_gateway_test.multihoming` | after `network.evpn_gateway.deploy` | verify LACP, BFD, peer Ethernet Segment routes, DF election, overlay failover and FRR restart |
