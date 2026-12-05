@@ -46,4 +46,8 @@ pods on the Ansible controller into `cloud_workload`.
   `maximum-prefix`; see `templates/frr-infra-relay.conf.j2`.
 - WireGuard key generation/loading (`tasks/wireguard_keys.yml`) only runs
   for `tunnel.type: wireguard`; every task touching key material sets
-  `no_log: true`.
+  `no_log: true`. Without the controller cache (`.wg-keys/keys.yml`), as in an
+  execution environment, it reuses the private keys in `/etc/wireguard/wg0.conf`
+  on the `cloud_infra` hosts and each appliance's `infra_relay_host` (server) and
+  the `onprem_appliances` hosts (client, shared by every appliance), and generates
+  only a missing one. Every one of those hosts must then be reachable.

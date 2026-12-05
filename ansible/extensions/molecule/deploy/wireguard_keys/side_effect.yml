@@ -1,0 +1,40 @@
+---
+- name: Capture the deployed WireGuard state
+  hosts: onprem_appliances:cloud_infra
+  gather_facts: false
+  tasks:
+    - name: Read WireGuard state
+      ansible.builtin.include_tasks: read_wireguard.yml
+
+    # Molecule runs verify in a separate Ansible process.
+    - name: Save the starting state for verification
+      ansible.builtin.copy:
+        dest: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/{{ inventory_hostname }}-wireguard.json"
+        content: "{{ {'checksum': _wg_state.checksum, 'service': _wg_state.service} | to_json }}"
+        mode: "0600"
+      delegate_to: localhost
+      no_log: true
+
+- name: Simulate a fresh deployment controller
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    _wg_cache: "{{ playbook_dir }}/.wg-keys"
+  tasks:
+    - name: Delete the controller key cache directory
+      ansible.builtin.file:
+        path: "{{ _wg_cache }}"
+        state: absent
+
+    - name: Check the controller key cache directory
+      ansible.builtin.stat:
+        path: "{{ _wg_cache }}"
+      register: _wg_cache_stat
+
+    - name: Require the controller key cache to be absent before redeploying
+      ansible.builtin.assert:
+        that: not _wg_cache_stat.stat.exists
+
+    - name: Redeploy from the live endpoints
+      ansible.builtin.include_tasks: run_deploy.yml

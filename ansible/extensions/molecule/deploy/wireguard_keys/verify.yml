@@ -1,0 +1,49 @@
+---
+- name: Verify WireGuard key recovery
+  hosts: onprem_appliances:cloud_infra
+  gather_facts: false
+  vars:
+    _wg_cache: "{{ playbook_dir }}/.wg-keys"
+    _wg_baseline_file: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/{{ inventory_hostname }}-wireguard.json"
+  tasks:
+    - name: Read WireGuard state
+      ansible.builtin.include_tasks: read_wireguard.yml
+
+    - name: Read the starting WireGuard state
+      ansible.builtin.include_vars:
+        file: "{{ _wg_baseline_file }}"
+        name: _wg_baseline
+      no_log: true
+
+    - name: WireGuard configuration is byte-identical and the service was not restarted
+      ansible.builtin.assert:
+        that:
+          - _wg_state.checksum == _wg_baseline.checksum
+          - _wg_state.service == _wg_baseline.service
+
+    - name: Derive the local public key from the deployed private key
+      ansible.builtin.command: wg pubkey
+      args:
+        stdin: "{{ _wg_state.private }}"
+      register: _wg_public
+      changed_when: false
+      no_log: true
+
+    - name: Read the recreated controller key cache
+      ansible.builtin.include_vars:
+        file: "{{ _wg_cache }}/keys.yml"
+        name: _wg_cached
+      no_log: true
+
+    - name: WireGuard keys are unchanged, match the peer, and were cached
+      vars:
+        _wg_is_relay: "{{ 'cloud_infra' in group_names }}"
+        _wg_peer_group: "{{ 'onprem_appliances' if _wg_is_relay else 'cloud_infra' }}"
+        _wg_peer: "{{ groups[_wg_peer_group][0] }}"
+        _wg_cache_prefix: "{{ 'wg_server' if _wg_is_relay else 'wg_client' }}"
+      ansible.builtin.assert:
+        that:
+          - _wg_state.peer_public == hostvars[_wg_peer]._wg_public.stdout
+          - _wg_cached[_wg_cache_prefix ~ '_private'] == _wg_state.private
+          - _wg_cached[_wg_cache_prefix ~ '_public'] == _wg_public.stdout
+      no_log: true

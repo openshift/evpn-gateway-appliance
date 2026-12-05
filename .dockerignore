@@ -7,5 +7,6 @@ ansible/.ansible/
 ansible/*.tar.gz
 ansible/**/*.retry
 ansible/.wg-keys/
+ansible/extensions/molecule/deploy/wireguard_keys/.wg-keys/
 ansible/inventory/hosts.yml
 ci/markdownlint/node_modules/

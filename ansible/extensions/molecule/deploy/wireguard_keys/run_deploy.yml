@@ -1,0 +1,16 @@
+---
+- name: Run the deployment roles in a fresh Ansible process
+  ansible.builtin.command:
+    argv:
+      - ansible-playbook
+      - -i
+      # The whole inventory directory, as Molecule passes it: the file alone lacks the provisioner's groups and vars.
+      - "{{ lookup('ansible.builtin.env', 'MOLECULE_INVENTORY_FILE') | dirname }}"
+      # From playbooks/, so the role keeps its key cache in this scenario's own .wg-keys.
+      - "{{ playbook_dir }}/playbooks/deploy_roles.yml"
+  environment:
+    ANSIBLE_NOCOLOR: "1"
+    ANSIBLE_STDOUT_CALLBACK: default
+    PATH: "{{ playbook_dir }}/bin:{{ lookup('ansible.builtin.env', 'PATH') }}"
+    EGA_WG_RELAY: "{{ groups['cloud_infra'][0] }}"
+  changed_when: false

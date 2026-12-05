@@ -315,6 +315,10 @@ The second teardown must leave this baseline unchanged and report only FRR's
 mandatory live reconciliation as changed. Monitoring and fabric connectivity
 qualification are outside this scenario.
 
+The `deploy/wireguard_keys` scenario clears the controller key cache and reruns the relay and
+appliance roles in a fresh Ansible process to verify that both live keys are recovered without
+restarting WireGuard.
+
 ## Status
 
 Deploy + the collection's health check pass end to end: three-AS eBGP, Type-2/3 exchange,

@@ -5,6 +5,7 @@ __pycache__/
 # checkout; never commit real host IPs/keys (source-audit.md §0).
 ansible/inventory/hosts.yml
 ansible/.wg-keys/
+ansible/extensions/molecule/deploy/wireguard_keys/.wg-keys/
 ansible/**/*.retry
 
 # Ansible collection build output

@@ -1,0 +1,13 @@
+---
+- name: Deploy the WireGuard endpoints
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Start without a controller key cache
+      ansible.builtin.file:
+        path: "{{ playbook_dir }}/.wg-keys"
+        state: absent
+
+    - name: Run the scenario deployment
+      ansible.builtin.include_tasks: run_deploy.yml
