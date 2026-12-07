@@ -73,3 +73,20 @@ against `cloud_infra` and the appliance checks against `onprem`.
 - WireGuard key generation/loading (`tasks/wireguard_keys.yml`) only runs
   for `evpn_transport_type: wireguard`; every task touching key material sets
   `no_log: true`.
+
+## Additive deployment
+
+Additive deployment currently supports WireGuard only; IPsec and direct-connect
+are rejected during input validation, before live checks or host changes.
+
+The shared Collection Deploy playbook supports `evpn_add_stretch: true` with a
+complete `evpn_stretches` target and `evpn_requested_stretch`. An optional
+`evpn_stretch_additions` list includes independent reviewed pending additions
+from SCM; otherwise only the survey addition is applied. It validates relevant
+live ownership before changing hosts, skips destructive cleanup and preserves
+existing evpn_stretches. `evpn_validate_only: true` runs the same path read-only for
+native AAP preflight. Full deployment retains its normal reconciliation behavior.
+The relay's saved `/etc/wireguard/wg0.conf` must contain one peer matching the live
+tunnel and exactly one `AllowedIPs` setting in that peer.
+See [the Add-Stretch guide](../../aap/OPERATIONS.md#add-stretch-survey-and-safe-operation)
+for native inventory ownership, approval, survey inputs and retry behavior.

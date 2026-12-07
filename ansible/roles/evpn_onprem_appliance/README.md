@@ -236,3 +236,24 @@ each workload speaker's neighbor with the corresponding relay's ASN. With
 direct-connect or AWS VPN, FRR peers with both relays' distinct `evpn_bgp_ip`
 addresses; AWS VPN requires these addresses inside `evpn_aws_infra_vpc_cidr`.
 BFD is enabled on both relay sessions.
+
+## Additive deployment
+
+Additive deployment currently supports WireGuard only; IPsec and direct-connect
+are rejected during input validation, before live checks or host changes.
+
+The shared Collection Deploy playbook supports `evpn_add_stretch: true` with a
+complete `evpn_stretches` target and `evpn_requested_stretch`. An optional
+`evpn_stretch_additions` list includes independent reviewed pending additions
+from SCM; otherwise only the survey addition is applied. It validates relevant
+live ownership before changing hosts, skips destructive cleanup and preserves
+existing evpn_stretches. `evpn_validate_only: true` runs the same path read-only for
+native AAP preflight. The existing fabric must use the shared VLAN-aware
+`trunk-br` datapath; additive mode cannot migrate legacy per-VNI bridges or repair
+unrelated drift. Full deployment retains its normal reconciliation behavior.
+See [the Add-Stretch guide](../../aap/OPERATIONS.md#add-stretch-survey-and-safe-operation)
+for native inventory ownership, approval, survey inputs and retry behavior.
+
+During Add-Stretch read-only validation, per-VNI health checks exclude pending
+additions and check existing services, including when `evpn_stretches` is passed as
+extra-vars. Post-deployment health checks the complete target.
