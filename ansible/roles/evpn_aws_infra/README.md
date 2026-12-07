@@ -104,10 +104,37 @@ never in CI.
 Role-owned inputs and the returned `evpn_aws_infra_{infra,workload}_{public,private}_ip` facts
 carry the `evpn_aws_infra_` prefix; shared settings such as `tunnel` do not.
 
+## Verify VPC and subnet reruns
+
+In the collection execution environment, run
+`ansible-playbook playbooks/provision-aws.yml --tags aws_network`
+from the collection root using an isolated AWS project name. Run it again with
+the same inputs. The second run must succeed with zero changes and report the same
+four IDs. Verify that the project tags identify exactly two VPCs and two subnets
+in the selected region. Clean up the isolated project with `playbooks/teardown-aws.yml`
+with the same project name and region. Repeat the query to confirm both counts
+are zero.
+
+The preflight checks both VPCs and their existing subnets before any network
+changes. It requires canonical IPv4 VPC CIDRs with a prefix between /16 and /23 and
+validates the derived /24 subnets. It rejects duplicate names, conflicting
+CIDRs or subnet availability zones, resources without the expected project
+tag, and Project-owned VPCs that claim an infra or workload role under a
+renamed or ambiguous candidate instead of adopting them. A VPC is a candidate
+when it matches the expected primary CIDR or carries the stable `evpn_role`
+tag the role sets on VPCs it creates; VPCs tagged only with `Name` and
+`Project` remain matched by name and CIDR and are adopted into `evpn_role` on
+the next reconcile. A full provisioning run is refused when a matching VPC
+already has an attached internet gateway, so rerunning cannot orphan a new
+gateway; the check runs before any changes, and the `aws_network` tag skips
+it along with the AMI lookup and the resources downstream of the network
+reconcile. The full play is still not idempotent beyond the VPCs and subnets;
+run teardown-aws.yml first for a clean reprovision. Run one provisioning
+process per project at a time. This check covers VPCs and subnets only.
+
 ## Known limitations (tracked, not fixed by this role)
 
-- Uses `aws` CLI calls instead of `amazon.aws` modules for provisioning (Python 3.14
-  compatibility was the prototype's rationale); `tasks/teardown.yml` mostly
-  uses `amazon.aws` modules (VPN teardown uses the CLI for TGW attachments and customer
-  gateways), so the two paths are inconsistent today.
+- The full provisioning play still uses the AWS CLI for resources outside
+  the VPC and subnet tasks. Use the `aws_network` tag for the isolated rerun
+  check. VPN teardown also uses CLI calls for TGW attachments and customer gateways.
 - VPN supports TGW only; a VGW would need provisioning, routing and handoff changes.

@@ -32,6 +32,8 @@ dependencies:
     package_pip: ansible-runner
   galaxy:
     collections:
+      - name: amazon.aws
+        version: "11.5.0"
       # Path is relative to the build context; the tarball is staged there by
       # additional_build_files below. build.sh builds it to this stable name.
       - name: _collection/network-evpn_gateway.tar.gz
