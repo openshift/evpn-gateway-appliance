@@ -65,3 +65,7 @@ Success is this line.
 ```text
 rootless payload smoke passed for localhost/evpn-appliance-rhel10:ci
 ```
+
+## vSphere variant
+
+`image/rhel10-vsphere` layers `open-vm-tools` on the generic image (inherited via the explicit `EGA_BASE` build input) and is built with `make vsphere-appliance-image`. Disk, import, guestinfo and acceptance steps: [rhel10-vsphere/README.md](rhel10-vsphere/README.md). The generic build is unchanged.

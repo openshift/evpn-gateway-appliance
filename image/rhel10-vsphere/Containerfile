@@ -1,0 +1,10 @@
+ARG EGA_BASE=localhost/evpn-appliance-rhel10:dev
+FROM ${EGA_BASE}
+
+# hadolint ignore=DL3041
+RUN dnf install -y \
+    open-vm-tools \
+    && dnf clean all
+
+RUN systemctl enable vmtoolsd.service vgauthd.service \
+    && systemctl add-wants multi-user.target cloud-init.target
