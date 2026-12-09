@@ -18,14 +18,15 @@
 interfaces:
 {% if stretches | length > 0 %}
 {% if _evpn_onprem_appliance_multihoming %}
-  - name: {{ trunk_interface }}
+{% for edge in _evpn_onprem_appliance_edges %}
+  - name: {{ edge.interface | to_json }}
     type: ethernet
     state: up
-    profile-name: {{ _evpn_onprem_appliance_bond_profile }}-{{ trunk_interface }}
-  - name: {{ _evpn_onprem_appliance_trunk_port }}
+    profile-name: {{ (edge.bond_profile ~ '-' ~ edge.interface) | to_json }}
+  - name: {{ edge.port }}
     type: bond
     state: up
-    profile-name: {{ _evpn_onprem_appliance_bond_profile }}
+    profile-name: {{ edge.bond_profile }}
     ipv4: {enabled: false}
     ipv6: {enabled: false}
     link-aggregation:
@@ -37,7 +38,8 @@ interfaces:
         min_links: 1
         xmit_hash_policy: layer3+4
       port:
-        - {{ trunk_interface }}
+        - {{ edge.interface | to_json }}
+{% endfor %}
 {% endif %}
   - name: trunk-br
     type: linux-bridge
@@ -49,12 +51,14 @@ interfaces:
       options:
         stp: {enabled: false}
       port:
-        - name: {{ _evpn_onprem_appliance_trunk_port }}
+{% for edge in _evpn_onprem_appliance_edges %}
+        - name: {{ edge.port | to_json }}
           vlan:
             mode: trunk
             trunk-tags:
 {% for s in stretches %}
               - id: {{ s.vlan }}
+{% endfor %}
 {% endfor %}
 {% for s in stretches %}
         - name: vxlan{{ 10000 + s.vlan }}

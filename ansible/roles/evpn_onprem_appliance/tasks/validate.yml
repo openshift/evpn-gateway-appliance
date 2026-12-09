@@ -169,6 +169,36 @@
     that: groups.get('onprem_appliances', []) | length <= 2
     fail_msg: Define at most two appliances in onprem_appliances.
 
+- name: Require exactly one trunk input
+  ansible.builtin.assert:
+    that:
+      - (trunk_interface is defined) != (edge_trunks is defined)
+      - edge_trunks is defined or trunk_interface | default('') | length > 0
+    fail_msg: Set either trunk_interface or edge_trunks.
+
+- name: Validate explicit edge trunks
+  when: edge_trunks is defined
+  block:
+    - name: Require one or two distinct trunks on an appliance pair
+      ansible.builtin.assert:
+        that:
+          - _evpn_onprem_appliance_multihoming
+          - edge_trunks | length in [1, 2]
+          - edge_trunks | map(attribute='interface') | unique(case_sensitive=true) | length == edge_trunks | length
+          - edge_trunks | map(attribute='es_id') | map('int') | unique | length == edge_trunks | length
+        fail_msg: edge_trunks requires two appliances and one or two unique interfaces and ES IDs on each.
+
+    - name: Validate the physical trunk name and ES ID
+      ansible.builtin.assert:
+        that:
+          - item.interface is match('^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$')
+          - item.interface not in ['lo', 'trunk-br', 'trunk-bond1']
+          - item.interface is not match('^(trunk-es[0-9a-f]+|trunk[.][0-9]+|vxlan[0-9]+)$')
+          - item.es_id | int >= 1
+          - item.es_id | int <= 16777215
+        fail_msg: Each edge trunk needs a physical interface name and an ES ID between 1 and 16777215.
+      loop: "{{ edge_trunks }}"
+
 - name: Validate the all-active multihoming inventory
   when: _evpn_onprem_appliance_multihoming
   vars:
@@ -178,7 +208,7 @@
     that:
       - tunnel.type != 'wireguard'
       - stretches | length > 0
-      - trunk_interface != _evpn_onprem_appliance_trunk_port
+      - _evpn_onprem_appliance_edges | map(attribute='interface') | intersect(_evpn_onprem_appliance_edges | map(attribute='port')) | length == 0
       - _evpn_onprem_appliance_peer.tunnel.onprem_ip | default('') | ansible.utils.ipv4('address') is truthy
       - _evpn_onprem_appliance_peer.tunnel.onprem_ip != tunnel.onprem_ip
       - _evpn_onprem_appliance_peer.bgp.onprem_asn | default(0) | int >= 1
@@ -187,3 +217,18 @@
     fail_msg: >-
       Multihoming requires two appliances with distinct VTEP addresses and ASNs, a routed transport,
       at least one stretch, and a physical access port.
+
+- name: Require both appliances to agree on the explicit segments and stretches
+  when: edge_trunks is defined
+  vars:
+    _evpn_onprem_appliance_peer: >-
+      {{ hostvars[groups['onprem_appliances'] | reject('equalto', inventory_hostname) | first] }}
+  ansible.builtin.assert:
+    that:
+      - >-
+        (edge_trunks | map(attribute='es_id') | map('int') | sort)
+        == (_evpn_onprem_appliance_peer.edge_trunks | default([]) | map(attribute='es_id') | map('int') | sort)
+      - >-
+        (stretches | sort(attribute='vlan'))
+        == (_evpn_onprem_appliance_peer.stretches | default([]) | sort(attribute='vlan'))
+    fail_msg: Both appliances must configure the same edge ES IDs and stretches.

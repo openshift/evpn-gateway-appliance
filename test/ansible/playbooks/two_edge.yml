@@ -1,0 +1,81 @@
+---
+- name: Verify both customer edges formed their LACP bundles
+  hosts: edge_hosts
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Check the two-link aggregator
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_multihoming_test
+        tasks_from: edge
+
+- name: Verify the appliances advertise both Ethernet Segments
+  hosts: onprem_appliances
+  become: true
+  gather_facts: false
+  vars:
+    edge_segments: ['03:02:65:67:61:00:01:00:00:01', '03:02:65:67:61:00:01:00:00:02']
+    peer: "{{ groups['onprem_appliances'] | reject('equalto', inventory_hostname) | first }}"
+  tasks:
+    - name: Check Type-4 discovery and DF state for both segments
+      vars:
+        segment: "{{ es_state.stdout | from_json }}"
+      ansible.builtin.command: podman exec frr vtysh -c "show evpn es {{ item }} json"
+      register: es_state
+      changed_when: false
+      retries: 20
+      delay: 2
+      until:
+        - "'operUp' in segment.flags | default([])"
+        - segment.vniCount == stretches | length
+        - >-
+          segment.vteps | default([]) | selectattr('vtep', 'equalto', hostvars[peer].tunnel.onprem_ip)
+          | selectattr('dfPreference', 'defined') | list | length == 1
+        - ('df' in segment.flags | default([])) == (inventory_hostname == 'appliance-a')
+        - ('nonDF' in segment.flags | default([])) == (inventory_hostname == 'appliance-b')
+      loop: "{{ edge_segments }}"
+
+    - name: Check the peer advertises both segments on each stretched VNI
+      ansible.builtin.command: >-
+        podman exec frr vtysh -c
+        "show bgp l2vpn evpn route rd {{ hostvars[peer].tunnel.onprem_ip }}:{{ 10000 + item.vlan }} type 1 json"
+      register: ead
+      changed_when: false
+      retries: 20
+      delay: 2
+      until: ead.rc == 0 and edge_segments | reject('in', ead.stdout) | list | length == 0
+      loop: "{{ stretches }}"
+
+- name: Verify appliance and customer-edge failover
+  hosts: cloud_workload
+  become: true
+  gather_facts: false
+  vars:
+    edge_a_esi: '03:02:65:67:61:00:01:00:00:01'
+    edge_b_esi: '03:02:65:67:61:00:01:00:00:02'
+    customer_mac: '02:00:5e:00:10:10'
+    appliance_a_ip: "{{ hostvars['appliance-a'].tunnel.onprem_ip }}"
+    appliance_b_ip: "{{ hostvars['appliance-b'].tunnel.onprem_ip }}"
+    both_vteps: "{{ [appliance_a_ip, appliance_b_ip] }}"
+  tasks:
+    - name: Establish the initial customer path through edge A
+      ansible.builtin.include_tasks: tasks/two_edge_traffic.yml
+      vars:
+        expected_esi: "{{ edge_a_esi }}"
+        check_mac_mobility: true
+
+    - name: Check an edge access failure and an appliance outage
+      ansible.builtin.include_tasks: tasks/two_edge_failure.yml
+      loop:
+        - {links: [eth1], secondary_vteps: "{{ both_vteps }}"}
+        - {links: [eth1, eth3, eth2], secondary_vteps: "{{ [appliance_b_ip] }}"}
+      loop_control:
+        loop_var: failure
+
+    - name: Move the same customer endpoint to the surviving edge and back
+      ansible.builtin.include_tasks: tasks/two_edge_switchover.yml
+      loop:
+        - {host: edge-a, old_port: eth1, new_port: eth2, esi: "{{ edge_b_esi }}"}
+        - {host: edge-b, old_port: eth2, new_port: eth1, esi: "{{ edge_a_esi }}"}
+      loop_control:
+        loop_var: outage

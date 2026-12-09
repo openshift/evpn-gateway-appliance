@@ -98,10 +98,24 @@ argument_specs:
             description: Gateway IP on the cloud workload side for this stretch. Part of the shared playbook configuration model; not used by this role.
       trunk_interface:
         type: str
-        required: true
         description: >-
-          Name of the tagged VLAN trunk interface to attach. The role enslaves it
-          to the trunk bridge and builds a per-stretch VLAN sub-interface on it.
+          Physical trunk interface for a single edge. With two appliances,
+          the role uses Ethernet Segment ID 1 for this trunk. Mutually exclusive with edge_trunks.
+      edge_trunks:
+        type: list
+        elements: dict
+        description: >-
+          One or two customer edge trunks on each appliance in an all-active appliance pair.
+          Both appliances must use the same ES IDs. Every trunk carries the VLANs in stretches.
+        options:
+          interface:
+            type: str
+            required: true
+            description: Physical interface facing this customer edge.
+          es_id:
+            type: int
+            required: true
+            description: Stable Ethernet Segment discriminator shared by both appliances for this edge.
       bgp:
         type: dict
         required: true

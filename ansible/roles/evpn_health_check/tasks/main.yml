@@ -38,7 +38,7 @@
   delay: 5
   until: >-
     _evpn_health_check_es.rc == 0 and
-    _evpn_health_check_local_segments | length > 0 and
+    _evpn_health_check_local_segments | length == (edge_trunks | default([1]) | length) and
     (_evpn_health_check_local_segments | rejectattr('flags', 'contains', 'operUp') | list | length == 0)
   when:
     - "'onprem_appliances' in group_names"

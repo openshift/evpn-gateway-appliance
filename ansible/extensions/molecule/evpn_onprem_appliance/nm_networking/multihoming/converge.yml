@@ -21,3 +21,7 @@
       ansible.builtin.include_role:
         name: network.evpn_gateway.evpn_onprem_appliance
         tasks_from: nm_networking
+      vars:
+        edge_trunks:
+          - {interface: "{{ trunk_interface }}", es_id: 1}
+          - {interface: trunk1, es_id: 2}

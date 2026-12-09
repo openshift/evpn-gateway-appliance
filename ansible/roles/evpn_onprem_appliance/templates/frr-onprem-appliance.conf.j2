@@ -8,11 +8,13 @@ log stdout informational
 no ipv6 forwarding
 !
 {% if _evpn_onprem_appliance_multihoming %}
-interface {{ _evpn_onprem_appliance_trunk_port }}
- evpn mh es-id {{ _evpn_onprem_appliance_es_id }}
+{% for edge in _evpn_onprem_appliance_edges %}
+interface {{ edge.port }}
+ evpn mh es-id {{ edge.es_id }}
  evpn mh es-sys-mac {{ _evpn_onprem_appliance_es_sys_mac }}
 exit
 !
+{% endfor %}
 {% endif %}
 {% if _evpn_onprem_appliance_multihoming %}
 interface {{ _evpn_onprem_appliance_uplink }}

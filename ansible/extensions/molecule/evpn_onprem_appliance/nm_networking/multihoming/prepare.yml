@@ -8,5 +8,17 @@
     - name: Prepare the emulated appliance
       ansible.builtin.include_tasks: ../resources/present_environment.yml
 
+    - name: Create the second edge link
+      ansible.builtin.command: ip link add trunk1 type veth peer name cpe1
+      changed_when: true
+
+    - name: Make the second edge link available to NetworkManager
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - nmcli device set trunk1 managed yes
+        - ip link set trunk1 up
+        - ip link set cpe1 up
+      changed_when: true
+
 - name: Configure the initial single-link trunk
   ansible.builtin.import_playbook: ../resources/converge.yml

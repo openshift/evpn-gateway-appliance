@@ -5,7 +5,7 @@ VLAN trunk interface, per-stretch VXLAN interfaces and bridges, and FRR
 configured as the on-prem VTEP.
 
 See [`meta/argument_specs.yml`](meta/argument_specs.yml) for the full input
-schema (`tunnel`, `stretches`, `trunk_interface`, `infra_relay_host`, `bgp`,
+schema (`tunnel`, `stretches`, `trunk_interface` or `edge_trunks`, `infra_relay_host`, `bgp`,
 `infra_vpc_cidr`, `workload_vpc_cidr`, `ocp_pod_network_cidr`). The latter
 three (plus `tunnel.network_cidr`) all default to the lab/dev values below if
 left unset — only override them if your VPC/pod-network CIDRs differ.
@@ -35,8 +35,8 @@ left unset — only override them if your VPC/pod-network CIDRs differ.
 - One appliance in `onprem_appliances` uses single-link mode. Two appliances
   use all-active multihoming and require an upstream LACP-capable Ethernet
   Segment. The role creates persistent NetworkManager bond and member profiles.
-- The fixed ESI allows one multihomed appliance pair per EVPN domain. A second
-  pair would advertise the same ESI.
+- With the default ES ID, deploy one appliance pair per EVPN domain. Explicit
+  ES IDs must be unique across appliance pairs in the domain.
 
 Both modes attach fixed-VNI VXLAN interfaces to the shared VLAN-aware bridge
 as access ports. Each gateway SVI lives on the corresponding VLAN interface.
@@ -80,3 +80,17 @@ yielding ESI `03:02:65:67:61:00:01:00:00:01`. The anycast SVI MAC is
 Use direct-connect with a unique `tunnel.onprem_ip` and `bgp.onprem_asn` on
 each host. The role discovers the uplink from the route to `tunnel.cloud_ip`.
 The relay derives the appliance neighbors from inventory and enables BFD.
+
+For a customer edge pair, replace `trunk_interface` with `edge_trunks` on
+both appliances:
+
+```yaml
+edge_trunks:
+  - {interface: eth1, es_id: 1}
+  - {interface: eth3, es_id: 2}
+```
+
+Use matching ES IDs on the two appliances. Interface names may differ.
+Every bond carries all VLANs in `stretches`. Configure the customer edges
+so one edge forwards all of those VLANs at a time. The role configures the
+appliance bonds and Ethernet Segments. The customer edges control switchover.

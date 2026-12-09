@@ -17,10 +17,14 @@
       register: _bond_options
       changed_when: false
 
-    - name: Assert the product-owned LACP bond and anycast SVI
+    - name: Assert the product-owned LACP bonds and anycast SVI
       vars:
         _interfaces: "{{ (_network.stdout | from_json).interfaces }}"
         _bond: "{{ _interfaces | selectattr('name', 'equalto', 'trunk-bond1') | first }}"
+        _second_bond: "{{ _interfaces | selectattr('name', 'equalto', 'trunk-es2') | first }}"
+        _bridge_ports: "{{ (_interfaces | selectattr('name', 'equalto', 'trunk-br') | first).bridge.port }}"
+        _first_trunk: "{{ _bridge_ports | selectattr('name', 'equalto', 'trunk-bond1') | first }}"
+        _second_trunk: "{{ _bridge_ports | selectattr('name', 'equalto', 'trunk-es2') | first }}"
         _svi: "{{ _interfaces | selectattr('name', 'equalto', 'trunk.100') | first }}"
       ansible.builtin.assert:
         that:
@@ -28,5 +32,11 @@
           - _bond.controller == 'trunk-br'
           - _bond['link-aggregation'].mode == '802.3ad'
           - _bond['link-aggregation'].port == [trunk_interface]
+          - _second_bond['profile-name'] == 'ega-bond-trunk2'
+          - _second_bond.controller == 'trunk-br'
+          - _second_bond['link-aggregation'].mode == '802.3ad'
+          - _second_bond['link-aggregation'].port == ['trunk1']
+          - _first_trunk.vlan['trunk-tags'] == _second_trunk.vlan['trunk-tags']
+          - _second_trunk.vlan['trunk-tags'] | map(attribute='id') | sort == stretches | map(attribute='vlan') | sort
           - "'ad_actor_system=02:65:67:61:00:01' in (_bond_options.stdout | lower).split(',')"
           - _svi['mac-address'] | lower == '02:00:5e:00:00:01'

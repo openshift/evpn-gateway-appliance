@@ -1,7 +1,21 @@
 ---
 _evpn_onprem_appliance_multihoming: "{{ groups.get('onprem_appliances', []) | length == 2 }}"
 _evpn_onprem_appliance_es_sys_mac: "02:65:67:61:00:01"
-_evpn_onprem_appliance_es_id: 1
-_evpn_onprem_appliance_trunk_port: "{{ 'trunk-bond' ~ _evpn_onprem_appliance_es_id if _evpn_onprem_appliance_multihoming else trunk_interface }}"
-# nmstate omits profile-name on readback when it matches the interface name.
-_evpn_onprem_appliance_bond_profile: "ega-bond-trunk{{ _evpn_onprem_appliance_es_id }}"
+_evpn_onprem_appliance_edge_inputs: "{{ edge_trunks | default([{'interface': trunk_interface | default(''), 'es_id': 1}]) }}"
+_evpn_onprem_appliance_edges: >-
+  {%- set edges = namespace(entries=[]) -%}
+  {%- for edge in _evpn_onprem_appliance_edge_inputs -%}
+  {%- set es_id = edge.es_id | int -%}
+  {%- set bond = 'trunk-bond1' if es_id == 1 else 'trunk-es' ~ ('%x' | format(es_id)) -%}
+  {# nmstate omits profile-name when it equals the interface name. #}
+  {%- set edges.entries = edges.entries + [{
+    'interface': edge.interface,
+    'es_id': es_id,
+    'port': bond if _evpn_onprem_appliance_multihoming else edge.interface,
+    'bond_profile': 'ega-bond-trunk' ~ es_id,
+  }] -%}
+  {%- endfor -%}
+  {{ edges.entries | sort(attribute='es_id') }}
+_evpn_onprem_appliance_access_interfaces: >-
+  {{ (_evpn_onprem_appliance_edges | map(attribute='interface') | list
+      + _evpn_onprem_appliance_edges | map(attribute='port') | list) | unique(case_sensitive=true) | list }}

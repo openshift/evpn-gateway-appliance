@@ -23,6 +23,7 @@
           - _trunk.controller == 'trunk-br'
           - trunk_interface in _bridge.bridge.port | map(attribute='name') | list
           - _interfaces | selectattr('name', 'equalto', 'trunk-bond1') | list | length == 0
+          - _interfaces | selectattr('name', 'equalto', 'trunk-es2') | list | length == 0
 
 - name: Apply the product teardown tasks
   ansible.builtin.import_playbook: ../teardown/side_effect.yml

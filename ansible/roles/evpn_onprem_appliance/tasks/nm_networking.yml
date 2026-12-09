@@ -28,17 +28,14 @@
     _evpn_onprem_appliance_desired_conns:
       - ega-bridge-trunk
 
-- name: Add the multihoming bond profile name
-  ansible.builtin.set_fact:
-    _evpn_onprem_appliance_desired_conns: >-
-      {{ _evpn_onprem_appliance_desired_conns + [_evpn_onprem_appliance_bond_profile] }}
-  when: _evpn_onprem_appliance_multihoming
-
-- name: Add multihoming bond-member profile names
+- name: Add the multihoming bond and member profiles
   ansible.builtin.set_fact:
     _evpn_onprem_appliance_desired_conns: >-
       {{ _evpn_onprem_appliance_desired_conns +
-         [_evpn_onprem_appliance_bond_profile ~ '-' ~ trunk_interface] }}
+         [item.bond_profile, item.bond_profile ~ '-' ~ item.interface] }}
+  loop: "{{ _evpn_onprem_appliance_edges }}"
+  loop_control:
+    label: "{{ item.interface }}"
   when: _evpn_onprem_appliance_multihoming
 
 - name: Add the per-stretch profile names
@@ -65,7 +62,7 @@
          | selectattr('profile-name', 'match', '^ega-')
          | rejectattr('profile-name', 'in', _evpn_onprem_appliance_desired_conns)
          | map(attribute='name')
-         | reject('equalto', trunk_interface if stretches else '') | list }}
+         | reject('in', _evpn_onprem_appliance_access_interfaces if stretches else []) | list }}
 
 # Explicitly detach a previous trunk only if the desired state will not reattach
 # it as the bridge's trunk port or as a bond member.
@@ -78,8 +75,7 @@
          | rejectattr('type', 'equalto', 'vxlan')
          | map(attribute='name')
          | reject('in', _evpn_onprem_appliance_absent)
-         | reject('equalto', _evpn_onprem_appliance_trunk_port)
-         | reject('equalto', trunk_interface if stretches else '') | list }}
+         | reject('in', _evpn_onprem_appliance_access_interfaces if stretches else []) | list }}
 
 # ── Render + apply ──────────────────────────────────────────────
 - name: Ensure the state directory exists

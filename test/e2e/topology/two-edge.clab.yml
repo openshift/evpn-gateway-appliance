@@ -1,0 +1,89 @@
+# Two active/standby customer edges with one all-active LACP bundle each.
+name: ega-two-edge
+
+mgmt:
+  network: clab
+  ipv4-subnet: 172.20.20.0/24
+
+topology:
+  defaults:
+    kind: linux
+    image: ${EGA_NODE_IMAGE}
+    cgroupns-mode: host
+    tmpfs:
+      /run: rw,nosuid,nodev
+      /run/lock: rw,nosuid,nodev,noexec
+      /tmp: rw,nosuid,nodev
+    binds:
+      - ${EGA_SSH_PUBKEY}:/root/.ssh/authorized_keys:ro
+  nodes:
+    appliance-a:
+      mgmt-ipv4: 172.20.20.21
+      exec:
+        # Match the package-manager fact of a booted bootc appliance.
+        - touch /run/ostree-booted
+        - timeout 20 bash -c 'until nmcli dev set eth2 managed no; do sleep 1; done'
+        - bash -ec 'ip addr replace 10.44.44.1/30 dev eth2; ip link set eth2 up; ip route replace 10.200.0.0/24 via 10.44.44.2 dev eth2; ip route replace 10.44.44.4/30 via 10.44.44.2 dev eth2'
+    appliance-b:
+      mgmt-ipv4: 172.20.20.22
+      exec:
+        # Match the package-manager fact of a booted bootc appliance.
+        - touch /run/ostree-booted
+        - timeout 20 bash -c 'until nmcli dev set eth2 managed no; do sleep 1; done'
+        - bash -ec 'ip addr replace 10.44.44.5/30 dev eth2; ip link set eth2 up; ip route replace 10.200.0.0/24 via 10.44.44.6 dev eth2; ip route replace 10.44.44.0/30 via 10.44.44.6 dev eth2'
+    relay:
+      mgmt-ipv4: 172.20.20.23
+      exec:
+        # Match the package-manager fact of a booted bootc appliance.
+        - touch /run/ostree-booted
+        - timeout 20 bash -c 'until nmcli general status >/dev/null 2>&1; do sleep 1; done'
+        - bash -ec 'sysctl -w net.ipv4.ip_forward=1; for i in eth1 eth2 eth3; do nmcli dev set "$i" managed no; ip link set "$i" up; done; ip addr replace 10.44.44.2/30 dev eth1; ip addr replace 10.44.44.6/30 dev eth2; ip addr replace 10.200.0.2/24 dev eth3'
+    edge-a:
+      mgmt-ipv4: 172.20.20.24
+      exec: &edge_setup
+        - timeout 20 bash -c 'until systemctl mask --runtime --now NetworkManager.service; do sleep 1; done'
+        - ip link add edge-bond type bond mode 802.3ad
+        - ip link set edge-bond type bond lacp_rate fast miimon 100 min_links 1 xmit_hash_policy layer3+4
+        - bash -ec 'for i in eth1 eth2; do ip link set $i down; ip link set $i master edge-bond; ip link set $i up; done'
+        - ip link set edge-bond up
+        - ip link add edge-br type bridge vlan_filtering 1
+        - ip link set edge-br up
+        - ip link set edge-bond master edge-br
+        - ip link set eth3 master edge-br
+        - ip link set eth3 up
+        - bash -ec 'for p in edge-bond eth3; do for v in 100 200 300; do bridge vlan add vid $v dev $p; done; done'
+    edge-b:
+      mgmt-ipv4: 172.20.20.26
+      exec: *edge_setup
+    customer:
+      mgmt-ipv4: 172.20.20.27
+      exec:
+        - timeout 20 bash -c 'until systemctl mask --runtime --now NetworkManager.service; do sleep 1; done'
+        - ip link add customer-br type bridge
+        - ip link set customer-br up
+        # Only the active edge is joined to the customer bridge. The endpoint
+        # keeps its IP and MAC when the test moves that attachment.
+        - ip link set eth1 master customer-br
+        - ip link set eth1 up
+        - ip link set eth2 up
+        - ip link add link customer-br name customer-br.100 type vlan id 100
+        - ip link set customer-br.100 address 02:00:5e:00:10:10
+        - ip addr add 10.42.1.10/24 dev customer-br.100
+        - ip link set customer-br.100 up
+    workload:
+      mgmt-ipv4: 172.20.20.25
+      exec:
+        # Match the package-manager fact of a booted bootc appliance.
+        - touch /run/ostree-booted
+        - timeout 20 bash -c 'until nmcli dev set eth1 managed no; do sleep 1; done'
+        - bash -ec 'ip addr replace 10.200.0.1/24 dev eth1; ip link set eth1 up; ip route replace 10.44.44.0/24 via 10.200.0.2 dev eth1'
+  links:
+    - endpoints: ["appliance-a:eth1", "edge-a:eth1"]
+    - endpoints: ["appliance-b:eth1", "edge-a:eth2"]
+    - endpoints: ["appliance-a:eth2", "relay:eth1"]
+    - endpoints: ["appliance-b:eth2", "relay:eth2"]
+    - endpoints: ["relay:eth3", "workload:eth1"]
+    - endpoints: ["appliance-a:eth3", "edge-b:eth1"]
+    - endpoints: ["appliance-b:eth3", "edge-b:eth2"]
+    - endpoints: ["edge-a:eth3", "customer:eth1"]
+    - endpoints: ["edge-b:eth3", "customer:eth2"]
