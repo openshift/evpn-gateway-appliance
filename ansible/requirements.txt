@@ -1,8 +1,8 @@
 # Python dependencies for the control node / execution environment.
 #
 # Consumed by ansible-builder when building an execution environment, and recognized
-# by galaxy-importer. boto3/botocore back the amazon.aws teardown modules.
+# by galaxy-importer. boto3/botocore back the amazon.aws provisioning and teardown modules.
 # netaddr backs the ansible.utils IP filters.
-boto3
-botocore
+boto3>=1.34.0
+botocore>=1.34.0
 netaddr>=0.10.1

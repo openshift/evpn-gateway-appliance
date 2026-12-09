@@ -120,22 +120,20 @@ selection, not a digest.
 | [x] | **On-prem trunk dropped filtered VLANs** | Releng / Networking | `physical.yml` enabled `vlan_filtering` on `trunk-br` without per-port VLAN membership, so a real tagged customer trunk was dropped at ingress — a silent data-plane blackhole with BGP still Established. Fixed (7499): the networking rework drops `physical.yml` and renders `trunk-br` via nmstate, with the trunk port's `trunk-tags` carrying every stretch VLAN; `trunk-br`'s own (self) VLAN membership, which nmstate/NM cannot express, is reconciled by an NM dispatcher. Exercised by the 7499 Molecule lane (`nm_networking`). |
 | [ ] | **Missing Collection Files** | Releng | `galaxy.yml` (7499 names `redhat.evpn_migration`; the name was [directed in review](kickoff-decisions.md#already-settled) as `network.evpn_gateway` on 2026-10-02), `meta/runtime.yml`, `.ansible-lint`, `.yamllint`, Makefile/CI entry point are completely missing from the prototype. The earlier #3 `f7797863` snapshot added them but failed its own checks; merged #7 adds them and passes `check-ansible` ([current checks](ci-source.md#where-things-stand)). The importer also hard-fails without `repository` in `galaxy.yml`, `requires_ansible` in `meta/runtime.yml` and a README in every role ([measured](ci-bootstrap-spec.md#measured-collection-build-and-import-behavior)). |
 | [x] | **Input validation coverage** | Releng / Source Owner | The prototype lacks argument specs; merged #7 `7b82f9f3` supplies them, but native core 2.21.4 still accepted negative VLAN/ASN values ([earlier proof](ci-bootstrap-spec.md#test-placement)). Fixed (7499): `evpn_onprem_appliance` and `evpn_cloud_infra` share each role's complete argument spec between `main` and `validate`. Both accept the global `wireguard`, `ipsec` and `direct-connect` transport selector, independently of which endpoint setup the role performs. Their own `tasks/validate.yml` adds VLAN/derived-VNI bounds and uniqueness, local subnet/gateway consistency, numeric ASN range/distinctness and consumed transport settings, including effective CIDR defaults. `deploy.yml` calls `validate` in read-only plays and aborts on any targeted host's failure; normal role execution runs the same assertions before mutation. Partial inventories need that role's inputs, not the full fabric. The controller-only `evpn_onprem_appliance/validation` and `evpn_cloud_infra/validation` scenarios exercise both entry points with guarded connections and no target provisioning; the separate `deploy/validation` scenario checks the real deploy playbook with one mixed valid/invalid case per preflight group and a shared IPsec configuration accepted by both preflights. Types, required values and choices stay in `meta/argument_specs.yml`. |
-| [ ] | **AWS role depends on the CLI and a community collection** | Source Owner / AAP content | 46 `aws` CLI calls through `command` in `evpn_aws_infra/tasks/main.yml`; `tasks/teardown.yml` uses `community.aws` ([details below](#aws-role-and-certified-content)) |
+| [ ] | **AWS role depends on the CLI and a community collection** | Source Owner / AAP content | VPC and subnet provisioning and teardown use `amazon.aws`; other provisioning tasks still call the CLI ([details below](#aws-role-and-certified-content)) |
 | [ ] | **Lab DX uses a private VIF with a TGW-associated DX gateway** | Networking / Source Owner | `hack/terraform/vpn.tf:2,32` plans a partner-hosted *private* VIF on the DX gateway it associates with the TGW; that association needs a transit VIF, which the 2026-10-01 review adopted for 7501. The lab has no Site-to-Site VPN resources. |
 | [ ] | **Missing Disk Configs** | Releng | `image/bib-<format>.yaml` (for the target on-prem formats), `image/bib-raw.yaml` (for the AMI), and `image/config.toml` are missing for the build-vm-image task. |
 | [ ] | **Unproven final image labels** | Releng / Source Owner | `image/Containerfile:164–165` sets description/version only. Add approved product identity, inspect build-task-injected metadata and validate the full effective EC label policy on the final image. `enforceContainerFirstSecurityLabels` is not a first-layer rule. |
 
 ## AWS role and certified content
 
-`evpn_aws_infra/tasks/main.yml` makes 46 `aws` CLI calls through `command`, so idempotency is
-hand-built and the EE must supply the CLI. AAP's supported EE (internal `ee-supported-container`
+`evpn_aws_infra/tasks/main.yml` still calls the AWS CLI for resources outside VPC and subnet provisioning,
+so the full provisioning play still needs the CLI. AAP's supported EE (internal `ee-supported-container`
 `1b04e3cf`) ships `boto3`/`botocore` for `amazon.aws` but no AWS CLI, so using modules avoids a
-custom EE. `tasks/teardown.yml` uses `community.aws` transit-gateway modules, which blocks a
-certified content class.
+custom EE. `tasks/teardown.yml` uses `amazon.aws` for transit gateways.
 
-Those modules now exist in
-[`amazon.aws`](https://github.com/ansible-collections/amazon.aws/tree/8d4a54671b/plugins/modules),
-as does `ec2_vpc_vpn` for Site-to-Site VPN. Direct Connect modules (`directconnect_*`) and
+[`amazon.aws`](https://github.com/ansible-collections/amazon.aws/tree/8d4a54671b/plugins/modules)
+also provides `ec2_vpc_vpn` for Site-to-Site VPN. Direct Connect modules (`directconnect_*`) and
 `ec2_customer_gateway`, which a Site-to-Site VPN needs, exist only in `community.aws`, and neither
 collection has TGW route-table or VPC Route Server modules (checked September 29). Certified content
 therefore needs its own DX checks, leaves DX to the customer, and cannot drop the CLI for TGW
