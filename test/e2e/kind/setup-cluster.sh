@@ -24,32 +24,84 @@ kubeconfig="${work_dir}/kubeconfig"
 kind_prefix=10.89.0.0/24
 kind_tgw_ip=10.89.0.2
 kind_bridge=ega-kind-br
+# Labels the network as this lane's: "kind" is kind's generic default network name,
+# so ownership is how reclaim avoids deleting someone else's pre-existing network.
+net_label=org.evpn-gateway-appliance.kind
+
+# Prints the full ID of the kind network, but only when this lane owns it:
+# our owner label (value 1), or — only when the owner key is absent — this
+# lane's bridge interface and exactly its subnet (pre-label leftovers). A
+# present-but-different label is a conflict and vetoes the legacy fallback.
+# Prints nothing when the network is absent or not ours (skipping loudly then).
+kind_network_id() {
+	local snap count id
+	snap="$(podman network ls --format json)" || return 1
+	# every yq call parses the raw json snapshot: an intermediate select would
+	# output yaml, which -p=json cannot read back
+	count="$(yq -p=json '[.[] | select(.name == "kind")] | length' <<<"$snap")" || return 1
+	[ "$count" -eq 0 ] && return 0 # absent: nothing to reclaim
+	[ "$count" -eq 1 ] || return 1 # an ambiguous listing
+	id="$(yq -p=json -r '[.[] | select(.name == "kind")][0].id // ""' <<<"$snap")" || return 1
+	[ -n "$id" ] || return 1 # a record without a valid id means the lookup is broken
+	local pinned label iface subnets
+	pinned="$(yq -p=json -r '[.[] | select(.name == "kind")][0].labels | has("'"${net_label}"'")' <<<"$snap")" || return 1
+	label="$(yq -p=json -r '[.[] | select(.name == "kind")][0].labels["'"${net_label}"'"] // ""' <<<"$snap")" || return 1
+	iface="$(yq -p=json -r '[.[] | select(.name == "kind")][0].network_interface // ""' <<<"$snap")" || return 1
+	subnets="$(yq -p=json -r '[.[] | select(.name == "kind")][0].subnets | length' <<<"$snap")" || return 1
+	subnets="${subnets}*$(yq -p=json -r '[.[] | select(.name == "kind")][0].subnets[0].subnet // ""' <<<"$snap")" || return 1
+	if [ "$label" != 1 ] && { [ "$pinned" != false ] || [ "$iface" != "$kind_bridge" ] || [ "$subnets" != "1*${kind_prefix}" ]; }; then
+		echo "setup-cluster: the kind network is not this lane's; leaving it in place" >&2
+		return 0
+	fi
+	printf '%s\n' "$id"
+}
 # The relay's infra-VPC address, also in the kind inventory group_vars.
 relay_private_ip=10.100.0.1
 
 teardown() {
-	# Only remove what this run created: the kind network name is fixed, so a
-	# pre-existing one may belong to someone else. A failed cluster listing is
-	# an error, not "cluster absent".
-	if [ -f "${work_dir}/kind-cluster" ]; then
-		clusters="$(kind get clusters)"
+	auto="${3:-}"
+	# Explicit destroy deletes ega-kind by name: markers only exist after a
+	# successful setup, and a failed or interrupted setup (or a wiped work
+	# dir) leaves a live cluster with no marker. The trap's auto cleanup must
+	# only remove what this run created, so it stays gated on the marker.
+	if [ "${auto}" != auto ] || [ -f "${work_dir}/kind-cluster" ]; then
+		clusters="$(kind get clusters)" # a failed listing is an error, not "absent"
 		if grep -qx "$cluster" <<< "$clusters"; then
-			kind delete cluster --name "$cluster"
+			kind delete cluster --name "$cluster" --kubeconfig "$kubeconfig"
 		fi
-		rm -f "${work_dir}/kind-cluster"
 	fi
-	if [ -f "${work_dir}/kind-network" ] && podman network exists kind; then
-		podman network rm kind
+	rm -f "${work_dir}/kind-cluster"
+
+	# Explicit destroy reclaims our network even without a marker (a failed or
+	# wiped setup leaves none); the trap's auto cleanup still needs the marker,
+	# so a failed run never deletes an earlier run's network.
+	local id
+	if [ "${auto}" != auto ] || [ -f "${work_dir}/kind-network" ]; then
+		id="$(kind_network_id)" || return $?
+		if [ -n "$id" ]; then
+			# rm by id would delete an in-use network (podman's in-use refusal only
+			# holds by name), so remove by name — after checking the name still
+			# resolves to the id the ownership snapshot validated
+			if [ "$(yq -p=json -r '[.[] | select(.name == "kind")][0].id // ""' <<<"$(podman network ls --format json)")" != "$id" ]; then
+				echo "setup-cluster: the kind network changed under us; not removing it" >&2
+				return 1
+			fi
+			podman network rm kind
+		fi
 	fi
 	rm -f "${work_dir}/kind-network"
 }
 
 case "$cmd" in
 	teardown)
-		teardown
+		teardown "$@"
 		exit 0
 		;;
-	setup) ;;
+	setup)
+		# Markers are strictly per-run: never inherit an earlier run's, or the
+		# trap's auto cleanup would remove that run's lab on this run's failure.
+		rm -f "${work_dir}/kind-cluster" "${work_dir}/kind-network"
+		;;
 	*)
 		echo "setup-cluster: unknown command: $cmd" >&2
 		exit 2
@@ -87,7 +139,7 @@ ip6tables -C FORWARD -j DOCKER-USER 2>/dev/null || ip6tables -I FORWARD -j DOCKE
 # to it after the deploy.
 podman network create --driver bridge --interface-name "$kind_bridge" \
 	--subnet "$kind_prefix" --gateway 10.89.0.1 \
-	--ip-range 10.89.0.128/25 kind
+	--ip-range 10.89.0.128/25 --label "${net_label}=1" kind
 touch "${work_dir}/kind-network"
 
 # ovn-kubernetes v1.4.0 chart: multi-network CRDs first (FRRConfiguration must
@@ -103,14 +155,16 @@ if grep -qx "$cluster" <<< "$clusters"; then
 	echo "setup-cluster: cluster ${cluster} already exists; destroy it first" >&2
 	exit 1
 fi
+
+# Mark this run as the cluster's owner from now on, so the entrypoint trap's
+# auto cleanup removes it even if this setup fails part-way through.
+touch "${work_dir}/kind-cluster"
 echo ">> kind cluster ${cluster}"
 kind create cluster \
 	--name "$cluster" \
 	--kubeconfig "$kubeconfig" \
 	--image kindest/node:v1.36.1 \
 	--config "${self_dir}/kind.yaml"
-# Mark the cluster as this run's, so teardown removes only what it created.
-touch "${work_dir}/kind-cluster"
 
 # A failed or empty node list would silently skip the route setup.
 nodes="$(kind get nodes --name "$cluster")"

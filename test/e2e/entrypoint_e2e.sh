@@ -93,13 +93,17 @@ run_scenario() (
 		fi
 		# Attempt both teardown steps regardless of the first one's outcome, and keep
 		# any original failure: the EXIT trap runs this best-effort, while an explicit
-		# destroy fails the lane on teardown errors.
+		# destroy fails the lane on teardown errors. Explicit destroy deletes the
+		# cluster by name; the trap passes "auto" so it only removes what this run
+		# created (fresh marker), not a leftover lab from an earlier run.
 		# cleanup_rc must not collide with the trap's rc (the scenario status).
 		cleanup_rc=0
 		echo ">> containerlab destroy: $topo"
 		containerlab destroy --name "$lab_name" -t "$topo" --cleanup || cleanup_rc=$?
 		if [ "${needs_kind:-}" = "true" ]; then
-			"${self_dir}/kind/setup-cluster.sh" teardown "${EGA_WORK_DIR}" || cleanup_rc=$?
+			cleanup_mode="manual"
+			[ "$stage" = destroy ] || cleanup_mode=auto
+			"${self_dir}/kind/setup-cluster.sh" teardown "${EGA_WORK_DIR}" "$cleanup_mode" || cleanup_rc=$?
 		fi
 		return "$cleanup_rc"
 	}
