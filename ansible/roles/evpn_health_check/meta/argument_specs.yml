@@ -8,7 +8,12 @@ argument_specs:
         membership (cloud_infra, cloud_workload, onprem_appliances), so it is
         safe to run against all hosts.
       - Workload peers are read from the cloud_workload inventory group.
+      - With evpn_health_check_workload=true, the workload-object-dependent checks also run; enable only where the workload side advertises routes.
     options:
+      evpn_health_check_workload:
+        type: bool
+        default: false
+        description: Run the checks needing cluster-side workload objects (workload prefixes, per-VNI remote VTEPs); BGP sessions to workloads always checked.
       stretches:
         type: list
         elements: dict
@@ -72,3 +77,8 @@ argument_specs:
             type: str
             choices: [safe, unsafe]
             description: Intended underlay MTU regime. Part of the shared playbook configuration model; not used by this role.
+  workload_evpn:
+    short_description: Validate the workload-dependent EVPN state (post-fixture counterpart of the excluded checks).
+    description:
+      - Asserts each workload peer advertises prefixes to the relay and each VNI has a remote VTEP; rediscovery first (cloud_workload is in-memory).
+      - Run this after the cluster-side workload objects are applied (kind fixture) or with peers in inventory.

@@ -1,0 +1,85 @@
+---
+# Post-fixture workload validation: the counterpart of the workload checks main.yml skips by default (evpn_health_check_workload=false).
+# Run after the cluster-side workload objects (CUDN, route advertisements) are applied; rediscovery is required (the cloud_workload group is in-memory).
+# Scope: every workload peer has a positive prefix count on the relay and every VNI has a remote VTEP on each appliance; not peer x VNI, not pod reachability.
+
+- name: Discover OCP frr-k8s workload peers
+  ansible.builtin.include_role:
+    name: evpn_cloud_infra
+    tasks_from: discover_peers
+  when:
+    - "'cloud_infra' in group_names"
+    - groups['cloud_workload'] | default([]) | length == 0
+
+- name: Assert the workload peers were discovered
+  ansible.builtin.assert:
+    that: groups['cloud_workload'] | default([]) | length > 0
+    fail_msg: >-
+      No workload peers discovered: run this entry point with the kind
+      inventory's frr-k8s selectors and kubeconfig, or the fixtures were not
+      applied.
+  run_once: true
+
+# Fresh bounded poll scoped to the workload peers only; the asserts below
+# report the failing peer. This is the poll main.yml skips when
+# evpn_health_check_workload is false.
+- name: "HEALTH [infra]: EVPN prefixes are received from workload peers"
+  vars:
+    _evpn_health_check_workload_peers: >-
+      {{ groups['cloud_workload'] | map('extract', hostvars, 'private_ip') | list }}
+  ansible.builtin.command: podman exec frr vtysh -c "show bgp l2vpn evpn summary json"
+  register: _evpn_health_check_workload_evpn_summary
+  until: >-
+    _evpn_health_check_workload_evpn_summary.stdout | default('', true) is match('^\s*\{')
+    and ((_evpn_health_check_workload_evpn_summary.stdout | from_json).get('peers', {})) | dict2items
+    | selectattr('key', 'in', _evpn_health_check_workload_peers)
+    | selectattr('value.pfxRcd', 'defined') | map(attribute='value.pfxRcd') | map('int') | select('>', 0) | list | length
+    == _evpn_health_check_workload_peers | length
+  retries: 36
+  delay: 5
+  changed_when: false
+  failed_when: false
+  when: "'cloud_infra' in group_names"
+
+- name: "HEALTH [infra]: Every workload peer advertises EVPN prefixes"
+  ansible.builtin.assert:
+    that:
+      - ((_evpn_health_check_workload_evpn_summary.stdout | from_json).peers.get(hostvars[item].private_ip, {}).get('pfxRcd', 0) | int) > 0
+    fail_msg: >-
+      The relay received no EVPN prefixes from {{ item }}
+      ({{ hostvars[item].private_ip }})
+  loop: "{{ groups['cloud_workload'] | default([]) }}"
+  loop_control:
+    label: "{{ item }}"
+  when: "'cloud_infra' in group_names"
+
+# The relay's prefix snapshot does not prove the appliance has converged, so
+# this probe gets its own bounded retries. Require rc == 0 as well: a failed
+# command must not pass on a partial grep match.
+- name: "HEALTH [onprem]: stretches are configured"
+  ansible.builtin.assert:
+    that: stretches | default([]) | length > 0
+    fail_msg: >-
+      No stretches configured on {{ inventory_hostname }}: the per-VNI remote
+      VTEP check has nothing to assert.
+  when: "'onprem_appliances' in group_names"
+
+- name: "HEALTH [onprem]: remote VTEP present per VNI"
+  ansible.builtin.shell: >
+    set -o pipefail;
+    podman exec frr vtysh -c "show evpn vni {{ 10000 + item.vlan }}" |
+    grep -A1 "Remote VTEPs" | grep -oP '\d+\.\d+\.\d+\.\d+'
+  register: _evpn_health_check_workload_remote_vtep
+  until: >-
+    _evpn_health_check_workload_remote_vtep.rc == 0
+    and _evpn_health_check_workload_remote_vtep.stdout != ""
+  retries: 36
+  delay: 5
+  changed_when: false
+  failed_when: >-
+    _evpn_health_check_workload_remote_vtep.rc != 0
+    or _evpn_health_check_workload_remote_vtep.stdout == ""
+  loop: "{{ stretches }}"
+  loop_control:
+    label: "VNI {{ 10000 + item.vlan }} ({{ item.name }})"
+  when: "'onprem_appliances' in group_names"

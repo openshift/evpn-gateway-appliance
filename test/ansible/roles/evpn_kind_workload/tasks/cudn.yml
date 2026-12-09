@@ -1,0 +1,53 @@
+---
+# Post-deploy test fixture for the kind scenario: the primary L2 CUDN and its
+# route advertisements. The production deploy must succeed without them, so
+# they are applied here, after deploy, as test inputs.
+- name: "CUDN [k8s]: apply the primary EVPN CUDN"
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ role_path }}/files/ega-evpn-cudn.yml"
+  delegate_to: localhost
+  run_once: true
+
+- name: "CUDN [k8s]: apply the EVPN route advertisements"
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ role_path }}/files/ega-evpn-ra.yml"
+  delegate_to: localhost
+  run_once: true
+
+- name: "CUDN [k8s]: primary EVPN CUDN is created"
+  kubernetes.core.k8s_info:
+    api_version: k8s.ovn.org/v1
+    kind: ClusterUserDefinedNetwork
+    name: ega-evpn-production
+  register: _evpn_kind_workload_cudn
+  until: >-
+    _evpn_kind_workload_cudn.resources | length > 0
+    and 'NetworkCreated' in (_evpn_kind_workload_cudn.resources[0].status.conditions | default([])
+      | map(attribute='type') | list)
+    and (_evpn_kind_workload_cudn.resources[0].status.conditions | selectattr('type', '==', 'NetworkCreated')
+      | map(attribute='status') | first) == 'True'
+  retries: 36
+  delay: 5
+  changed_when: false
+  delegate_to: localhost
+  run_once: true
+
+- name: "CUDN [k8s]: route advertisements are accepted"
+  kubernetes.core.k8s_info:
+    api_version: k8s.ovn.org/v1
+    kind: RouteAdvertisements
+    name: ega-evpn-ra
+  register: _evpn_kind_workload_ra
+  until: >-
+    _evpn_kind_workload_ra.resources | length > 0
+    and 'Accepted' in (_evpn_kind_workload_ra.resources[0].status.conditions | default([])
+      | map(attribute='type') | list)
+    and (_evpn_kind_workload_ra.resources[0].status.conditions | selectattr('type', '==', 'Accepted')
+      | map(attribute='status') | first) == 'True'
+  retries: 36
+  delay: 5
+  changed_when: false
+  delegate_to: localhost
+  run_once: true

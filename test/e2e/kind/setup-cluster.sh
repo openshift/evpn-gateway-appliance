@@ -7,7 +7,7 @@
 #
 # setup creates the podman network (the containerlab bridge node ega-kind-br),
 # the kind cluster, and the ovn-kubernetes chart with frr-k8s and the EVPN
-# VTEP/CUDN/route advertisements. The kubeconfig lands in <work_dir>/kubeconfig.
+# VTEP. The kubeconfig lands in <work_dir>/kubeconfig.
 # teardown removes the cluster and the network.
 set -euo pipefail
 
@@ -205,9 +205,4 @@ kubectl --kubeconfig "$kubeconfig" apply \
 	-f "${self_dir}/manifests/ega-evpn-namespace.yml" \
 	-f "${self_dir}/manifests/ega-evpn-vtep.yml"
 kubectl --kubeconfig "$kubeconfig" wait --for=condition=Accepted vtep/ega-vtep --timeout=180s
-kubectl --kubeconfig "$kubeconfig" apply \
-	-f "${self_dir}/manifests/ega-evpn-cudn.yml" \
-	-f "${self_dir}/manifests/ega-evpn-ra.yml"
-kubectl --kubeconfig "$kubeconfig" wait --for=condition=NetworkCreated clusteruserdefinednetwork/ega-evpn-production --timeout=180s
-kubectl --kubeconfig "$kubeconfig" wait --for=condition=Accepted routeadvertisements/ega-evpn-ra --timeout=180s
-echo ">> VTEP accepted, CUDN created, route advertisements accepted"
+echo ">> VTEP accepted"

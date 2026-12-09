@@ -13,9 +13,12 @@ No infrastructure changes are made by this role.
 ## Workload peers
 
 Infra relay checks iterate the `cloud_workload` inventory group: BGP
-Established and EVPN prefixes are required for every peer. On-prem, the
-remote VTEPs must be present per VNI. Workload-side checks (against the
-standalone VTEP) live in the test collection
+Established is required for every peer. The workload EVPN prefixes on the
+relay and the per-VNI remote VTEPs on-prem run only when
+`evpn_health_check_workload` is true (the default is false — a plain install
+has no cluster-side workload objects); the workload BGP sessions come up
+regardless. Workload-side checks (against the standalone VTEP) live in the
+test collection
 (`network.evpn_gateway_test.healthcheck`, on a populated cloud_workload group), since
 the production workload side is OCP-native and not SSH-reachable.
 

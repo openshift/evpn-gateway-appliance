@@ -106,7 +106,8 @@ ansible-playbook playbooks/provision-aws.yml
 # Note: this still provisions the legacy workload router, which the native
 # deploy does not configure (making it opt-in is a follow-up); discovery
 # reaches the OCP cluster over the connectivity your environment provides.
-# The cloud infra role discovers OCP frr-k8s peers, then deploys the relay and appliance:
+# The cloud infra role discovers OCP frr-k8s peers, then deploys the relay and appliance.
+# Deploy validates BGP sessions and on-prem EVPN state by default; the workload-dependent checks are opt-in via evpn_health_check_workload=true (enabled only where the workload side advertises routes; health-check.yml passes it explicitly):
 ansible-playbook playbooks/deploy.yml
 ansible-playbook playbooks/health-check.yml
 ```
