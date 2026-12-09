@@ -20,6 +20,30 @@
       evpn_bgp_asn: 65100
       evpn_bgp_workload_asn: 65200
     _invalid_cases:
+      - description: a malformed workload peer address
+        expect: Each workload peer requires a plain IPv4 private_ip without a prefix
+        workload_private_ip: not-an-address
+        vars: {}
+      - description: a workload peer address carrying a prefix
+        expect: Each workload peer requires a plain IPv4 private_ip without a prefix
+        workload_private_ip: 192.0.2.30/24
+        vars: {}
+      - description: an IPv6 workload peer address
+        expect: Each workload peer requires a plain IPv4 private_ip without a prefix
+        workload_private_ip: "2001:db8::30"
+        vars: {}
+      - description: an empty workload peer address
+        expect: Each workload peer requires a plain IPv4 private_ip without a prefix
+        workload_private_ip: ''
+        vars: {}
+      - description: a null workload peer address
+        expect: Each workload peer requires a plain IPv4 private_ip without a prefix
+        workload_private_ip: null
+        vars: {}
+      - description: a numeric workload peer address
+        expect: Each workload peer requires a plain IPv4 private_ip without a prefix
+        workload_private_ip: 42
+        vars: {}
       - description: a malformed relay router ID
         expect: evpn_bgp_ip must be a plain IPv4 address without a prefix
         vars:
@@ -161,6 +185,13 @@
         evpn_transport_type: aws_vpn
         evpn_bgp_asn: 65100
         evpn_bgp_workload_asn: 65200
+
+    - name: Declare a valid workload peer for the remaining positive cases
+      ansible.builtin.add_host:
+        name: workload-inputs
+        groups: cloud_workload
+        private_ip: 192.0.2.30
+      changed_when: false
 
     - name: Accept ASN and WireGuard port boundaries
       ansible.builtin.include_role:
