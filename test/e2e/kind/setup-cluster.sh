@@ -41,7 +41,24 @@ teardown() {
 	if [ "${auto}" != auto ] || [ -f "${work_dir}/kind-cluster" ]; then
 		clusters="$(kind get clusters)" # a failed listing is an error, not "absent"
 		if grep -qx "$cluster" <<< "$clusters"; then
-			kind delete cluster --name "$cluster" --kubeconfig "$kubeconfig"
+			# The cluster name is ega-specific, but explicit destroy does not rely on
+			# the name alone when the work dir's kubeconfig exists: kind stamps that
+			# kubeconfig with this cluster's CA and client credentials, so an
+			# authenticated probe against it proves the live cluster is this work
+			# dir's — same-name-safe against someone else's cluster, like the
+			# network's label check. A kubeconfig that fails the probe is unproven:
+			# unlike the network's foreign case this fails the lane, because the
+			# name is ega-specific — a match that fails proof is our lab in a bad
+			# state, and exit 0 would strand it just like the original silent
+			# success. The trap's auto cleanup (this run's marker) and a wiped
+			# kubeconfig (the leak this PR fixes) keep the bare name contract.
+			if [ "${auto}" = auto ] || [ ! -f "${kubeconfig}" ] ||
+				kubectl --kubeconfig "${kubeconfig}" get --raw /readyz >/dev/null 2>&1; then
+				kind delete cluster --name "$cluster" --kubeconfig "$kubeconfig"
+			else
+				echo "setup-cluster: ega-kind exists but this work dir's kubeconfig does not authenticate to it; leaving it in place" >&2
+				return 1
+			fi
 		fi
 	fi
 	rm -f "${work_dir}/kind-cluster"
