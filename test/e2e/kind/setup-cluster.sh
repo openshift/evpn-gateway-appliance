@@ -24,37 +24,11 @@ kubeconfig="${work_dir}/kubeconfig"
 kind_prefix=10.89.0.0/24
 kind_tgw_ip=10.89.0.2
 kind_bridge=ega-kind-br
-# Labels the network as this lane's: "kind" is kind's generic default network name,
-# so ownership is how reclaim avoids deleting someone else's pre-existing network.
+# The kind network's single ownership signature: "kind" is kind's generic
+# default network name, so this label — set at create time and contractually
+# never removed by hand — is the only thing that lets destroy reclaim the
+# network as this lane's.
 net_label=org.evpn-gateway-appliance.kind
-
-# Prints the full ID of the kind network, but only when this lane owns it:
-# our owner label (value 1), or — only when the owner key is absent — this
-# lane's bridge interface and exactly its subnet (pre-label leftovers). A
-# present-but-different label is a conflict and vetoes the legacy fallback.
-# Prints nothing when the network is absent or not ours (skipping loudly then).
-kind_network_id() {
-	local snap count id
-	snap="$(podman network ls --format json)" || return 1
-	# every yq call parses the raw json snapshot: an intermediate select would
-	# output yaml, which -p=json cannot read back
-	count="$(yq -p=json '[.[] | select(.name == "kind")] | length' <<<"$snap")" || return 1
-	[ "$count" -eq 0 ] && return 0 # absent: nothing to reclaim
-	[ "$count" -eq 1 ] || return 1 # an ambiguous listing
-	id="$(yq -p=json -r '[.[] | select(.name == "kind")][0].id // ""' <<<"$snap")" || return 1
-	[ -n "$id" ] || return 1 # a record without a valid id means the lookup is broken
-	local pinned label iface subnets
-	pinned="$(yq -p=json -r '[.[] | select(.name == "kind")][0].labels | has("'"${net_label}"'")' <<<"$snap")" || return 1
-	label="$(yq -p=json -r '[.[] | select(.name == "kind")][0].labels["'"${net_label}"'"] // ""' <<<"$snap")" || return 1
-	iface="$(yq -p=json -r '[.[] | select(.name == "kind")][0].network_interface // ""' <<<"$snap")" || return 1
-	subnets="$(yq -p=json -r '[.[] | select(.name == "kind")][0].subnets | length' <<<"$snap")" || return 1
-	subnets="${subnets}*$(yq -p=json -r '[.[] | select(.name == "kind")][0].subnets[0].subnet // ""' <<<"$snap")" || return 1
-	if [ "$label" != 1 ] && { [ "$pinned" != false ] || [ "$iface" != "$kind_bridge" ] || [ "$subnets" != "1*${kind_prefix}" ]; }; then
-		echo "setup-cluster: the kind network is not this lane's; leaving it in place" >&2
-		return 0
-	fi
-	printf '%s\n' "$id"
-}
 # The relay's infra-VPC address, also in the kind inventory group_vars.
 relay_private_ip=10.100.0.1
 
@@ -72,22 +46,39 @@ teardown() {
 	fi
 	rm -f "${work_dir}/kind-cluster"
 
-	# Explicit destroy reclaims our network even without a marker (a failed or
-	# wiped setup leaves none); the trap's auto cleanup still needs the marker,
-	# so a failed run never deletes an earlier run's network.
-	local id
+	# Reclaim the network only behind our single ownership signature: explicit
+	# destroy trusts the label alone; the trap's auto cleanup still needs the
+	# marker, so a failed run never deletes an earlier run's network.
+	local net ls_rc
 	if [ "${auto}" != auto ] || [ -f "${work_dir}/kind-network" ]; then
-		id="$(kind_network_id)" || return $?
-		if [ -n "$id" ]; then
-			# rm by id would delete an in-use network (podman's in-use refusal only
-			# holds by name), so remove by name — after checking the name still
-			# resolves to the id the ownership snapshot validated
-			if [ "$(yq -p=json -r '[.[] | select(.name == "kind")][0].id // ""' <<<"$(podman network ls --format json)")" != "$id" ]; then
-				echo "setup-cluster: the kind network changed under us; not removing it" >&2
+		# A single checked listing keeps a remote/API failure an error instead of
+		# letting it masquerade as absence the way `podman network exists` does.
+		ls_rc=0
+		net="$(podman network ls --format json)" || ls_rc=$?
+		[ "${ls_rc}" -eq 0 ] || return "${ls_rc}"
+		# The case matches the *stdout* of the parse, so the yq reads are checked
+		# assignments: a failing parse must not emit partial output and masquerade
+		# as a count or as a foreign network's label value.
+		local count label
+		count="$(yq -p=json -r '[.[] | select(.name == "kind")] | length' <<<"${net}")" || return $?
+		case "${count}" in
+			0) ;; # absent: nothing to reclaim
+			1)
+				# rm by id would delete an in-use network (podman's in-use refusal only
+				# holds by name), so this lane removes by name; the delete/recreate
+				# race on the name is covered by the single-lane-run contract.
+				label="$(yq -p=json -r '[.[] | select(.name == "kind")][0].labels["'"${net_label}"'"] // ""' <<<"${net}")" || return $?
+				if [ "${label}" = 1 ]; then
+					podman network rm kind
+				else
+					echo "setup-cluster: the kind network exists without this lane's signature; leaving it in place" >&2
+				fi
+				;;
+			*)
+				echo "setup-cluster: ambiguous kind network listing" >&2
 				return 1
-			fi
-			podman network rm kind
-		fi
+				;;
+		esac
 	fi
 	rm -f "${work_dir}/kind-network"
 }
