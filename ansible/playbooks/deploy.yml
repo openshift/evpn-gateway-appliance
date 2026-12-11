@@ -8,6 +8,9 @@
 - name: Validate appliance and relay inputs
   ansible.builtin.import_playbook: validate_inputs.yml
 
+- name: Run the read-only transport preflight
+  ansible.builtin.import_playbook: preflight.yml
+
 # The relay renders every IPsec appliance's onprem_ip, so check the whole group from the relay's run too,
 # including under --limit to either group.
 - name: Check the IPsec appliances' VTEP networks

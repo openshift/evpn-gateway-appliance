@@ -34,11 +34,11 @@
       {{ _evpn_onprem_appliance_desired_conns + [_evpn_onprem_appliance_bond_profile] }}
   when: stretches | length > 0 and _evpn_onprem_appliance_multihoming
 
-- name: Add the IPsec VTEP profile name
+- name: Add the VTEP dummy profile name
   # Keep the profile name different from the interface name: nmstate omits profile-name when they match.
   ansible.builtin.set_fact:
     _evpn_onprem_appliance_desired_conns: "{{ _evpn_onprem_appliance_desired_conns + ['ega-dummy-vtep'] }}"
-  when: tunnel.type | default('wireguard') == 'ipsec'
+  when: tunnel.type | default('wireguard') != 'wireguard'
 
 - name: Add the per-stretch profile names
   ansible.builtin.set_fact:

@@ -2,9 +2,9 @@
 - name: Validate the on-prem appliance inputs
   ansible.builtin.include_tasks: validate.yml
 
-- name: Check the multihoming uplink before changing the appliance
+- name: Check the EVPN uplink before changing the appliance
   ansible.builtin.include_tasks: preflight.yml
-  when: _evpn_onprem_appliance_multihoming
+  when: _evpn_onprem_appliance_multihoming or tunnel.type == 'direct-connect'
 
 - name: Generate/load WireGuard keys
   # include_role (not a playbook_dir-relative path) so this resolves correctly once installed from a collection (ci-bootstrap-spec.md, "Cross-role include").
@@ -71,6 +71,22 @@
 # ── On-prem networking (nmstate) ────────────────────────────────
 - name: Configure on-prem networking
   ansible.builtin.include_tasks: nm_networking.yml
+
+# ── Direct Connect ─────────────────────────────────────────────
+# Traffic to the VPCs leaves from tunnel.onprem_ip, which is not on the uplink's subnet. With the default
+# arp_announce 0 the ARP request for tunnel.next_hop would name it as the sender, which routers may ignore;
+# 2 names the uplink's own address.
+- name: Send ARP requests from the uplink's own address
+  ansible.posix.sysctl:
+    name: net.ipv4.conf.all.arp_announce
+    value: "2"
+    sysctl_file: /etc/sysctl.d/99-ega-direct-connect.conf
+    reload: true
+  when: tunnel.type == 'direct-connect'
+
+- name: Undo the Direct Connect ARP setting
+  ansible.builtin.include_tasks: dx_arp_clear.yml
+  when: tunnel.type != 'direct-connect'
 
 # ── FRR ────────────────────────────────────────────────────────
 - name: Reconcile FRR configuration

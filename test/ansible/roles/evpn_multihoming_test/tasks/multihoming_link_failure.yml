@@ -34,7 +34,8 @@
     - name: Verify the expected BFD state on the relay
       vars:
         expected_bfd_status: "{{ ['down', 'absent'] if appliance_outage else ['up'] }}"
-      ansible.builtin.command: podman exec frr vtysh -c "show bfd peer {{ failed_vtep }} json"
+        failed_peer: "{{ evpn_multihoming_test_failed_bfd.stdout | from_json | selectattr('peer', 'equalto', failed_vtep) | list }}"
+      ansible.builtin.command: podman exec frr vtysh -c "show bfd peers json"
       delegate_to: relay
       register: evpn_multihoming_test_failed_bfd
       changed_when: false
@@ -42,7 +43,7 @@
       delay: 1
       until:
         - evpn_multihoming_test_failed_bfd.rc == 0
-        - (evpn_multihoming_test_failed_bfd.stdout | from_json).status | default('absent') in expected_bfd_status
+        - (failed_peer | first | default({})).status | default('absent') in expected_bfd_status
 
     - name: Verify the access failure withdraws appliance A's Ethernet A-D per-ES route
       vars:
@@ -71,8 +72,8 @@
 
     - name: Verify appliance A's BGP session stays established during access failure
       vars:
-        peer: "{{ (evpn_multihoming_test_access_bgp.stdout | from_json).get('ipv4Unicast', {}).get('peers', {}).get(failed_vtep, {}) }}"
-      ansible.builtin.command: podman exec frr vtysh -c "show bgp summary json"
+        peer: "{{ (evpn_multihoming_test_access_bgp.stdout | from_json).get('peers', {}).get(failed_vtep, {}) }}"
+      ansible.builtin.command: podman exec frr vtysh -c "show bgp l2vpn evpn summary json"
       delegate_to: relay
       register: evpn_multihoming_test_access_bgp
       changed_when: false
@@ -90,14 +91,12 @@
       changed_when: true
       when: appliance_outage
 
-    - name: Restore the test topology's static routes after bringing the uplink back
+    # FRR reinstalls its own Direct Connect routes; the route to the peer's VTEP is the lab's.
+    - name: Restore the test topology's route to the peer VTEP after bringing the uplink back
       ansible.builtin.command: >-
-        ip route replace {{ item }} via {{ hostvars['appliance-a'].tunnel.cloud_ip }} dev {{ uplink_link }}
+        ip route replace {{ surviving_vtep }}/32 via {{ hostvars['appliance-a'].tunnel.next_hop }} dev {{ uplink_link }}
       delegate_to: appliance-a
       changed_when: true
-      loop:
-        - 10.200.0.0/24
-        - 10.44.44.4/30
       when: appliance_outage
 
     - name: Restart routing on the restored appliance

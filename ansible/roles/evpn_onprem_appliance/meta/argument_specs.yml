@@ -56,8 +56,8 @@ argument_specs:
         type: dict
         required: true
         required_if:
-          - [type, direct-connect, [cloud_ip]]
           - [type, wireguard, [port, cloud_ip]]
+          - [type, direct-connect, [next_hop]]
         description: >-
           Transport configuration parameters for the tunnel between on-prem and
           cloud; type, onprem_ip, cloud_ip, port and network_cidr are used to
@@ -68,18 +68,23 @@ argument_specs:
             required: true
             choices: [wireguard, ipsec, direct-connect]
             description: >-
-              Shared fabric transport selector. This role configures the WireGuard and IPsec endpoints;
-              direct-connect's underlay is provided separately.
+              Shared fabric transport selector. This role configures the WireGuard and IPsec endpoints
+              and the Direct Connect routes to tunnel.next_hop.
           onprem_ip:
             type: str
             required: true
             description: Address of the on-prem appliance's VTEP (with WireGuard, also its tunnel address); also the BGP router-id.
           cloud_ip:
             type: str
-            description: WireGuard tunnel address of the infra relay. IPsec uses the relay private_ip instead.
+            description: WireGuard tunnel address of the infra relay. IPsec and direct-connect use the relay private_ip instead.
           port:
             type: int
             description: WireGuard listen port. Used as the endpoint port to the infra relay.
+          next_hop:
+            type: str
+            description: >-
+              Direct Connect only; the customer router's address on the appliance's uplink. FRR routes infra_vpc_cidr
+              and workload_vpc_cidr to it.
           network_cidr:
             type: str
             default: 10.44.44.0/24
@@ -95,18 +100,18 @@ argument_specs:
       infra_vpc_cidr:
         type: str
         default: 10.100.0.0/16
-        description: CIDR of the infra VPC; routed to the cloud over the tunnel.
+        description: CIDR of the infra VPC; routed to the cloud over the tunnel, or to tunnel.next_hop for direct-connect.
       workload_vpc_cidr:
         type: str
         default: 10.200.0.0/16
-        description: CIDR of the workload VPC; routed to the cloud over the tunnel.
+        description: CIDR of the workload VPC; routed to the cloud over the tunnel, or to tunnel.next_hop for direct-connect.
       ocp_pod_network_cidr:
         type: str
         default: 10.128.0.0/16
         description: >-
           CIDR of the OCP pod network in the workload VPC; routed to the cloud
-          over the WireGuard tunnel (unused with IPsec). Override to match your cluster (OpenShift default is
-          10.128.0.0/14).
+          over the WireGuard tunnel; unused with ipsec and direct-connect. Override to match your cluster
+          (OpenShift default is 10.128.0.0/14).
       stretches:
         type: list
         elements: dict

@@ -1,0 +1,50 @@
+---
+# Render the real emulated inventory without contacting targets or running an e2e lab.
+- name: Check the multihoming DX appliance configuration
+  hosts: onprem_appliances
+  gather_facts: false
+  vars_files:
+    - ../../ansible/roles/evpn_onprem_appliance/vars/main.yml
+  vars:
+    _evpn_onprem_appliance_uplinks: [eth2]
+    _frr: "{{ lookup('ansible.builtin.template', '../../ansible/roles/evpn_onprem_appliance/templates/frr-onprem-appliance.conf.j2') }}"
+    _nm: "{{ lookup('ansible.builtin.template', '../../ansible/roles/evpn_onprem_appliance/templates/nmstate.yml.j2') | from_yaml }}"
+  tasks:
+    - name: Require the dummy VTEP, LACP bond, multihop EVPN and one uplink for both uses
+      ansible.builtin.assert:
+        that:
+          - "'cloud_ip' not in tunnel"
+          - "'neighbor 10.200.0.2 remote-as 65100' in _frr"
+          - "'neighbor 10.200.0.2 ebgp-multihop 255' in _frr"
+          - "('neighbor 10.200.0.2 update-source ' ~ tunnel.onprem_ip) in _frr"
+          - "'neighbor 10.200.0.2 bfd' in _frr"
+          - "'interface eth2\n evpn mh uplink' in _frr"
+          - "('ip route 10.100.0.0/16 ' ~ tunnel.next_hop ~ ' eth2 onlink') in _frr"
+          - "('ip route 10.200.0.0/16 ' ~ tunnel.next_hop ~ ' eth2 onlink') in _frr"
+          - "'neighbor 10.200.0.2 activate' not in _frr.split('address-family ipv4 unicast')[1].split('exit-address-family')[0]"
+          - _nm.interfaces | selectattr('name', 'equalto', 'ega-vtep') | map(attribute='type') | list == ['dummy']
+          - "(_nm.interfaces | selectattr('name', 'equalto', 'ega-vtep') | first).ipv4.address == [{'ip': tunnel.onprem_ip, 'prefix-length': 32}]"
+          - _nm.interfaces | selectattr('name', 'equalto', 'trunk-bond1') | map(attribute='type') | list == ['bond']
+
+- name: Check the relay configuration for both DX VTEPs
+  hosts: cloud_infra
+  gather_facts: false
+  tasks:
+    - name: Resolve the inventory peer list
+      ansible.builtin.include_role:
+        name: "{{ playbook_dir }}/../../ansible/roles/evpn_cloud_infra"
+        tasks_from: onprem_peers
+
+    - name: Require both peers with their distinct ASNs, BFD and EVPN-only multihop sessions
+      vars:
+        _frr: "{{ lookup('ansible.builtin.template', '../../ansible/roles/evpn_cloud_infra/templates/frr-infra-relay.conf.j2') }}"
+      ansible.builtin.assert:
+        that:
+          - _evpn_cloud_infra_onprem_peers | length == 2
+          - "('neighbor ' ~ item.ip ~ ' remote-as ' ~ item.asn) in _frr"
+          - "('neighbor ' ~ item.ip ~ ' bfd') in _frr"
+          - "('neighbor ' ~ item.ip ~ ' ebgp-multihop 255') in _frr"
+          - "('neighbor ' ~ item.ip ~ ' update-source ' ~ private_ip) in _frr"
+          - "('neighbor ' ~ item.ip ~ ' activate') not in _frr.split('address-family ipv4 unicast')[1].split('exit-address-family')[0]"
+          - "('neighbor ' ~ item.ip ~ ' activate') in _frr.split('address-family l2vpn evpn')[1]"
+      loop: "{{ _evpn_cloud_infra_onprem_peers }}"

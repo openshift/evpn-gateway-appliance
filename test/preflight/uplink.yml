@@ -1,0 +1,22 @@
+---
+# The ip stub in run.py proves routed VTEPs need not exist yet and the next hop is the DX probe target, regardless of the relay route.
+- name: Discover the routed EVPN uplink before creating a dummy VTEP
+  hosts: onprem_appliances
+  gather_facts: false
+  vars:
+    trunk_interface: eth1
+    infra_relay_host: relay
+  environment:
+    FAKE_UPLINK_ROUTE: "{{ uplink_route | default([{'dev': 'eth2'}]) | to_json }}"
+    FAKE_UPLINK_TARGET: "{{ tunnel.next_hop if tunnel.type == 'direct-connect' else tunnel.cloud_ip }}"
+    FAKE_UPLINK_SOURCE: "{{ tunnel.onprem_ip if tunnel.type == 'wireguard' else '' }}"
+  tasks:
+    - name: Run the appliance's uplink discovery
+      ansible.builtin.include_role:
+        name: "{{ playbook_dir }}/../../ansible/roles/evpn_onprem_appliance"
+        tasks_from: preflight
+
+    - name: Require the DX transit uplink for both members
+      ansible.builtin.assert:
+        that:
+          - _evpn_onprem_appliance_uplinks == ['eth2']

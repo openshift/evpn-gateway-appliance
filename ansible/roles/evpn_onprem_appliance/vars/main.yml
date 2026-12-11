@@ -7,5 +7,5 @@ _evpn_onprem_appliance_trunk_profile: "ega-trunk-{{ trunk_interface }}"
 _evpn_onprem_appliance_trunk_profile_pattern: 'ega-trunk-'
 # nmstate omits profile-name on readback when it matches the interface name.
 _evpn_onprem_appliance_bond_profile: "ega-bond-trunk{{ _evpn_onprem_appliance_es_id }}"
-# IPsec peers through AWS with the relay's private address; the other lab transports use cloud_ip.
-_evpn_onprem_appliance_evpn_peer: "{{ hostvars[infra_relay_host].private_ip if tunnel.type == 'ipsec' else tunnel.cloud_ip }}"
+# Routed transports peer with the relay's private address; only WireGuard uses cloud_ip.
+_evpn_onprem_appliance_evpn_peer: "{{ tunnel.cloud_ip if tunnel.type == 'wireguard' else hostvars[infra_relay_host].private_ip }}"

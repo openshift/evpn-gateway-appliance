@@ -24,45 +24,65 @@ topology:
   nodes:
     appliance-a:
       mgmt-ipv4: 172.20.20.21
+      binds:
+        - ./nm-unmanaged-eth2.conf:/etc/NetworkManager/conf.d/99-ega-unmanaged-data.conf:ro
       exec:
         # Match the package-manager fact of a booted bootc appliance.
         - touch /run/ostree-booted
-        - timeout 20 bash -c 'until nmcli dev set eth2 managed no; do sleep 1; done'
-        - bash -ec 'ip addr replace 10.44.44.1/30 dev eth2; ip link set eth2 up; ip route replace 10.200.0.0/24 via 10.44.44.2 dev eth2; ip route replace 10.44.44.4/30 via 10.44.44.2 dev eth2'
+        # The DX uplink (tunnel.next_hop 10.99.0.1); FRR routes the VPCs over it. The route to the peer's VTEP
+        # is the customer network's, which the collection does not configure.
+        - bash -ec 'ip addr replace 10.99.0.2/30 dev eth2; ip link set eth2 up; ip route replace 10.44.44.5/32 via 10.99.0.1 dev eth2'
     appliance-b:
       mgmt-ipv4: 172.20.20.22
+      binds:
+        - ./nm-unmanaged-eth2.conf:/etc/NetworkManager/conf.d/99-ega-unmanaged-data.conf:ro
       exec:
         # Match the package-manager fact of a booted bootc appliance.
         - touch /run/ostree-booted
-        - timeout 20 bash -c 'until nmcli dev set eth2 managed no; do sleep 1; done'
-        - bash -ec 'ip addr replace 10.44.44.5/30 dev eth2; ip link set eth2 up; ip route replace 10.200.0.0/24 via 10.44.44.6 dev eth2; ip route replace 10.44.44.0/30 via 10.44.44.6 dev eth2'
+        - bash -ec 'ip addr replace 10.99.0.6/30 dev eth2; ip link set eth2 up; ip route replace 10.44.44.1/32 via 10.99.0.5 dev eth2'
     relay:
       mgmt-ipv4: 172.20.20.23
+      binds:
+        - ./nm-unmanaged-data.conf:/etc/NetworkManager/conf.d/99-ega-unmanaged-data.conf:ro
       exec:
         # Match the package-manager fact of a booted bootc appliance.
         - touch /run/ostree-booted
-        - timeout 20 bash -c 'until nmcli general status >/dev/null 2>&1; do sleep 1; done'
-        - bash -ec 'sysctl -w net.ipv4.ip_forward=1; for i in eth1 eth2 eth3; do nmcli dev set "$i" managed no; ip link set "$i" up; done; ip addr replace 10.44.44.2/30 dev eth1; ip addr replace 10.44.44.6/30 dev eth2; ip addr replace 10.200.0.2/24 dev eth3'
+        - bash -ec 'sysctl -w net.ipv4.ip_forward=1; for i in eth1 eth3; do ip link set "$i" up; done; ip addr replace 10.99.0.10/30 dev eth1; ip addr replace 10.200.0.2/24 dev eth3; ip route replace 10.44.44.0/24 via 10.99.0.9'
+    # The TGW and the DX gateway: routes between the appliances' uplinks and the relay. A plain kernel router, so
+    # an appliance's uplink outage never touches the relay's own link or routes, as in AWS.
+    tgw:
+      mgmt-ipv4: 172.20.20.26
+      binds:
+        - ./nm-unmanaged-data.conf:/etc/NetworkManager/conf.d/99-ega-unmanaged-data.conf:ro
+      exec:
+        - bash -ec 'sysctl -w net.ipv4.ip_forward=1; for i in eth1 eth2 eth3; do ip link set "$i" up; done; ip addr replace 10.99.0.1/30 dev eth1; ip addr replace 10.99.0.5/30 dev eth2; ip addr replace 10.99.0.9/30 dev eth3; ip route replace 10.44.44.1/32 via 10.99.0.2; ip route replace 10.44.44.5/32 via 10.99.0.6; ip route replace 10.200.0.0/24 via 10.99.0.10'
     edge-host:
       mgmt-ipv4: 172.20.20.24
       binds:
         - ./multihoming-edge.sh:/etc/ega-multihoming-edge.sh:ro
+        - ./nm-unmanaged-data.conf:/etc/NetworkManager/conf.d/99-ega-unmanaged-data.conf:ro
       exec:
-        - timeout 20 bash -c 'until systemctl mask --runtime --now NetworkManager.service; do sleep 1; done'
         # The CE/edge bridge terminates one LACP bundle with one member toward
         # each appliance. This is the same topology used by FRR's EVPN-MH
         # topotest and models the shared NSX/DVS edge actor in CI.
         - bash /etc/ega-multihoming-edge.sh
     workload:
       mgmt-ipv4: 172.20.20.25
+      binds:
+        - ./nm-unmanaged-data.conf:/etc/NetworkManager/conf.d/99-ega-unmanaged-data.conf:ro
       exec:
         # Match the package-manager fact of a booted bootc appliance.
         - touch /run/ostree-booted
-        - timeout 20 bash -c 'until nmcli dev set eth1 managed no; do sleep 1; done'
         - bash -ec 'ip addr replace 10.200.0.1/24 dev eth1; ip link set eth1 up; ip route replace 10.44.44.0/24 via 10.200.0.2 dev eth1'
   links:
     - endpoints: ["appliance-a:eth1", "edge-host:eth1"]
     - endpoints: ["appliance-b:eth1", "edge-host:eth2"]
-    - endpoints: ["appliance-a:eth2", "relay:eth1"]
-    - endpoints: ["appliance-b:eth2", "relay:eth2"]
+    # The safe-mode path carries jumbo frames, as transit VIFs do.
+    - endpoints: ["appliance-a:eth2", "tgw:eth1"]
+      mtu: 8500
+    - endpoints: ["appliance-b:eth2", "tgw:eth2"]
+      mtu: 8500
+    - endpoints: ["tgw:eth3", "relay:eth1"]
+      mtu: 8500
     - endpoints: ["relay:eth3", "workload:eth1"]
+      mtu: 8500

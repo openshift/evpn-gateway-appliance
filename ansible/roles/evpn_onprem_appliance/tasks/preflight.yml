@@ -7,11 +7,15 @@
 
 - name: Discover the routed uplink for other transports
   when: tunnel.type != 'ipsec'
+  vars:
+    _evpn_onprem_appliance_uplink_target: "{{ tunnel.next_hop if tunnel.type == 'direct-connect' else _evpn_onprem_appliance_evpn_peer }}"
   block:
     - name: Discover the EVPN underlay route before applying network changes
       ansible.builtin.command:
-        # Use the VTEP source address so source-based routing selects the uplink.
-        argv: [ip, -j, route, get, "{{ _evpn_onprem_appliance_evpn_peer }}", from, "{{ tunnel.onprem_ip }}"]
+        # DX probes the connected next hop before ega-vtep exists. Other routed lookups use the VTEP source.
+        argv: >-
+          {{ ['ip', '-j', 'route', 'get', _evpn_onprem_appliance_uplink_target]
+             + (['from', tunnel.onprem_ip] if tunnel.type != 'direct-connect' else []) }}
       register: _evpn_onprem_appliance_underlay_route
       changed_when: false
       check_mode: false
@@ -24,9 +28,14 @@
              if _evpn_onprem_appliance_underlay_route.rc == 0 else {} }}
       ansible.builtin.assert:
         that:
+          - _evpn_onprem_appliance_route.type | default('unicast') == 'unicast'
           - _evpn_onprem_appliance_route.dev | default('') | length > 0
+          - tunnel.type != 'direct-connect' or _evpn_onprem_appliance_route.gateway is not defined
           - _evpn_onprem_appliance_route.dev not in ['lo', trunk_interface, _evpn_onprem_appliance_trunk_port]
-        fail_msg: "Cannot identify a distinct uplink to {{ _evpn_onprem_appliance_evpn_peer }}."
+        fail_msg: >-
+          Cannot identify a distinct uplink to {{ _evpn_onprem_appliance_uplink_target }}.
+          For Direct Connect, tunnel.next_hop must be directly connected on an uplink distinct from the access port;
+          no existing route to the relay is required.
 
     - name: Remember the discovered EVPN uplink
       ansible.builtin.set_fact:

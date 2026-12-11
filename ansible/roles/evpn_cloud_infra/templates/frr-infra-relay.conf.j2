@@ -23,8 +23,11 @@ router bgp {{ bgp.infra_asn }}
 {% for peer in _evpn_cloud_infra_onprem_peers %}
  neighbor {{ peer.ip }} remote-as {{ peer.asn }}
  neighbor {{ peer.ip }} description {{ peer.name }}
-{% if tunnel.type == 'ipsec' %}
- neighbor {{ peer.ip }} ebgp-multihop 4
+{% if tunnel.type != 'wireguard' %}
+ neighbor {{ peer.ip }} ebgp-multihop {{ 255 if tunnel.type == 'direct-connect' else 4 }}
+{% endif %}
+{% if tunnel.type == 'direct-connect' %}
+ neighbor {{ peer.ip }} update-source {{ private_ip }}
 {% endif %}
 {% if peer.bfd %}
  neighbor {{ peer.ip }} bfd
@@ -37,7 +40,7 @@ router bgp {{ bgp.infra_asn }}
   neighbor {{ hostvars[host].private_ip }} activate
   neighbor {{ hostvars[host].private_ip }} soft-reconfiguration inbound
 {% endfor %}
-{% if tunnel.type != 'ipsec' %}
+{% if tunnel.type == 'wireguard' %}
 {% for peer in _evpn_cloud_infra_onprem_peers %}
   neighbor {{ peer.ip }} activate
   neighbor {{ peer.ip }} soft-reconfiguration inbound

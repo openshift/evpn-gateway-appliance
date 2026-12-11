@@ -29,6 +29,10 @@ _contract_cases:
     vars:
       tunnel: {type: wireguard, onprem_ip: 10.44.44.1, port: 51820}
     expect: 'type is wireguard but all of the following are missing: cloud_ip'
+  - description: missing direct-connect next_hop
+    vars:
+      tunnel: {type: direct-connect, onprem_ip: 10.44.44.1}
+    expect: 'type is direct-connect but all of the following are missing: next_hop'
   - description: missing WireGuard port
     vars:
       tunnel: {type: wireguard, onprem_ip: 10.44.44.1, cloud_ip: 10.44.44.2}
