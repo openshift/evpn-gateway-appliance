@@ -36,7 +36,9 @@ ip prefix-list EGA-AWS-IN seq 10 permit {{ workload_vpc_cidr | default('10.200.0
 router bgp {{ bgp.onprem_asn }}
  bgp router-id {{ tunnel.onprem_ip }}
  bgp log-neighbor-changes
- bgp graceful-restart
+{# Helper-only graceful restart (FRR's default). In FRR 10.6 restarting mode, zebra's EVPN stale sweep can
+   delete the remote VTEPs and neighbors that bgpd reinstalls after a restart here; they stay gone until the
+   session is reset. #}
  no bgp ebgp-requires-policy
  no bgp default ipv4-unicast
  !

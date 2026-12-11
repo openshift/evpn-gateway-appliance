@@ -1,0 +1,97 @@
+---
+# Restart the appliance's FRR twice, each soon after resetting its BGP
+# sessions, then the relay's twice: the FRR 10.6 graceful-restart failures hit
+# only some restarts. After each restart, once the appliance's BGP sessions are
+# back, it must have a remote VTEP in every VNI within 40 s, and the data-plane
+# checks must pass. Run by the e2e after network.evpn_gateway_test.healthcheck.
+
+- &restart_appliance
+  name: Restart FRR on the appliance
+  hosts: onprem_appliances
+  become: true
+  gather_facts: false
+  tasks:
+    # A restart soon after a session reset shows the appliance failure far more
+    # often in the lab; why is not established.
+    - name: Reset the appliance's BGP sessions
+      ansible.builtin.command:
+        argv: [podman, exec, frr, vtysh, -c, clear bgp *]
+      changed_when: true
+
+    - name: Wait before restarting
+      ansible.builtin.pause:
+        seconds: 15
+
+    - &restart_frr
+      name: Restart the FRR container
+      ansible.builtin.systemd:
+        name: frr-container.service
+        state: restarted
+
+- &wait_for_remote_vteps
+  name: Wait for the appliance's remote VTEPs
+  hosts: onprem_appliances
+  become: true
+  gather_facts: false
+  tasks:
+    # Let the old sessions drop, then require every session to have been up for
+    # 10 s with routes received, so the check below cannot pass on what the
+    # restart left behind.
+    - name: Let the old BGP sessions drop
+      ansible.builtin.pause:
+        seconds: 20
+
+    - name: Wait for the BGP sessions to re-form
+      ansible.builtin.command:
+        argv: [podman, exec, frr, vtysh, -d, bgpd, -c, show bgp l2vpn evpn summary json]
+      register: _restart_frr_peers
+      until: >-
+        _restart_frr_peers.rc == 0 and
+        (_restart_frr_peers.stdout | from_json).get('peers', {}) | length > 0 and
+        ((_restart_frr_peers.stdout | from_json)['peers'] | dict2items | map(attribute='value')
+        | rejectattr('state', '==', 'Established') | list) == [] and
+        ((_restart_frr_peers.stdout | from_json)['peers'] | dict2items | map(attribute='value')
+        | selectattr('peerUptimeMsec', 'lt', 10000) | list) == [] and
+        ((_restart_frr_peers.stdout | from_json)['peers'] | dict2items | map(attribute='value')
+        | rejectattr('pfxRcd', 'gt', 0) | list) == []
+      retries: 30
+      delay: 2
+      changed_when: false
+
+    - name: Wait for a remote VTEP in every VNI
+      ansible.builtin.command:
+        argv: [podman, exec, frr, vtysh, -d, zebra, -c, show evpn vni json]
+      register: _restart_frr_vnis
+      until: >-
+        _restart_frr_vnis.rc == 0 and
+        (_restart_frr_vnis.stdout | from_json | dict2items | selectattr('value.type', '==', 'L2')
+        | selectattr('value.numRemoteVteps', 'gt', 0) | list | length) >= (stretches | length)
+      retries: 20
+      delay: 2
+      changed_when: false
+
+- &rerun_data_plane_checks
+  name: Rerun the data-plane checks
+  ansible.builtin.import_playbook: healthcheck.yml
+
+- *restart_appliance
+- *wait_for_remote_vteps
+- *rerun_data_plane_checks
+
+# Restart the relay within two minutes of the appliance's FRR restart: the
+# appliance's OPEN then carries the restart bit, so a relay in restarting mode
+# stops waiting for its End-of-RIB, which is what sets off the FRR 10.6 relay
+# failure.
+- &restart_relay
+  name: Restart FRR on the relay
+  hosts: cloud_infra
+  become: true
+  gather_facts: false
+  tasks:
+    - *restart_frr
+
+- *wait_for_remote_vteps
+- *rerun_data_plane_checks
+- *restart_relay
+- *wait_for_remote_vteps
+- *rerun_data_plane_checks

@@ -10,7 +10,8 @@ no ipv6 forwarding
 router bgp {{ bgp.infra_asn }}
  bgp router-id {{ private_ip }}
  bgp log-neighbor-changes
- bgp graceful-restart
+{# Helper-only graceful restart (FRR's default). In FRR 10.6 restarting mode, a restart here can defer EVPN best-path
+   selection for 120 s; the appliance drops the relay's routes when the session re-forms, so it has none until then. #}
  no bgp ebgp-requires-policy
  no bgp default ipv4-unicast
  !
