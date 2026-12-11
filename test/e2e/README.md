@@ -216,6 +216,12 @@ sudo EGA_SCENARIOS=emulated EGA_STAGE=deploy test/e2e/run.sh
 sudo EGA_SCENARIOS=emulated EGA_STAGE=destroy test/e2e/run.sh
 ```
 
+The kind scenario's reclaim of the `kind` network trusts the lane's single ownership
+label (`org.evpn-gateway-appliance.kind=1`, set at network create and never removed by
+hand). A `kind` network left by pre-label revisions carries no signature, is skipped by
+`destroy` with a warning, and blocks the next setup: after confirming it belongs to this
+lane's old labs and is unused, remove it manually once.
+
 ## Transport scenarios
 
 `emulated` runs the WireGuard transport and `ipsec` the IPsec one. The `ipsec` inventory
