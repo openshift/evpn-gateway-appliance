@@ -92,6 +92,25 @@ direction. The earlier appliance plan proposed a shared ASN with direct iBGP or
 `allowas-in`. With unique ASNs, the relay preserves the original VTEP next hops and
 neither appliance needs a direct peer session or relaxed AS-path loop checks.
 
+## EVPN multihoming and relay HA
+
+- Exercise the collection's normal deploy playbook. Use the test collection
+  for lab setup, fault injection, and assertions.
+- Keep cluster bootstrap shared. Apply scenario-specific workload objects, such
+  as CUDNs and route advertisements, through Ansible test fixtures. Verify
+  workload EVPN state after applying the fixtures and before injecting faults.
+- Name the fault precisely. Access-link loss, uplink loss, appliance outage,
+  FRR restart, and relay loss exercise different behavior.
+- Verify the relevant route or VTEP next hop as well as traffic in both directions
+  after convergence. When reporting zero loss, state the observation window.
+- Document lab actions that substitute for production behavior. For example,
+  manually taking down the access link after FRR requests `protodown` tests
+  failover once access is withdrawn. Automatic withdrawal needs validation on
+  the target NIC and driver.
+- Use packet captures or equivalent frame-level assertions for flood suppression
+  and split horizon. Known-unicast reachability leaves duplicate delivery and
+  reflection onto the originating Ethernet Segment unverified.
+
 ## Layout
 
 ```text
