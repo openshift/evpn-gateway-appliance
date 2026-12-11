@@ -116,12 +116,18 @@ ANSIBLE_SMOKE_DIR := /tmp/ega-collections
 
 .PHONY: check-ansible
 # Sanity needs the virtualenvs primed in the CI image, so host runs (USE_IMAGE=0) skip it.
-check-ansible: check-ansible-lint check-ansible-syntax check-ansible-build check-ansible-install check-ansible-ipsec $(if $(EGA_IN_CI_IMAGE),check-ansible-sanity)
+check-ansible: check-ansible-lint check-ansible-syntax check-ansible-build check-ansible-install check-ansible-ipsec check-ansible-preflight $(if $(EGA_IN_CI_IMAGE),check-ansible-sanity)
 
 # Render the real IPsec multihoming inventory without contacting targets.
 .PHONY: check-ansible-ipsec
 check-ansible-ipsec:
 	python3 test/ipsec/run.py
+
+# The transport preflight's internet-mode checks and the health checks' ping baseline.
+.PHONY: check-ansible-preflight
+check-ansible-preflight:
+	test/preflight/run.py
+
 
 .PHONY: check-ansible-lint
 check-ansible-lint:

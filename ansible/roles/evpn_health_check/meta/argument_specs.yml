@@ -54,7 +54,7 @@ argument_specs:
             type: str
             required: true
             choices: [wireguard, ipsec, direct-connect]
-            description: Transport type. Determines which transport-specific checks run.
+            description: Transport type. Determines which transport-specific checks run. Direct Connect currently runs only common checks.
           cloud_ip:
             type: str
             description: WireGuard tunnel address of the infra relay. Checked as the on-prem appliance's BGP peer for wireguard.
@@ -72,3 +72,37 @@ argument_specs:
             type: str
             choices: [safe, unsafe]
             description: Intended underlay MTU regime. Part of the shared playbook configuration model; not used by this role.
+  preflight:
+    short_description: Read-only transport checks that block provisioning and deployment.
+    description:
+      - Run by provision-aws.yml before it creates anything, and by playbooks/preflight.yml, which deploy.yml imports first.
+    options:
+      # Provisioning runs this on localhost, where per-appliance addresses (host_vars) are undefined.
+      tunnel:
+        type: dict
+        required: true
+        description: Transport configuration; the preflight checks only its type.
+        options:
+          type:
+            type: str
+            required: true
+            choices: [wireguard, ipsec, direct-connect]
+            description: >-
+              Transport type. The read-only preflight does not check Direct Connect yet.
+              Common post-deploy health checks still run.
+          cloud_ip: {type: str, description: Not checked by the preflight.}
+          onprem_ip: {type: str, description: Not checked by the preflight.}
+          port: {type: int, description: Not checked by the preflight.}
+          network_cidr: {type: str, description: Not checked by the preflight.}
+          mtu_mode: {type: str, choices: [safe, unsafe], description: Not checked by the preflight.}
+      evpn_health_check_accept_internet_mode_limits:
+        type: bool
+        default: false
+        description: Accept the internet-mode transports' limits, which the preflight lists; required for wireguard and ipsec.
+      evpn_health_check_workload_mtu:
+        type: int
+        default: 0
+        description: >-
+          The workload (CUDN and on-premises VLAN) IP MTU, which the transport preflight requires to fit the transport's
+          budget (vars/main.yml). 0, the default, reads the largest of the stretches' CUDN mtu (else the cluster's
+          clusterNetworkMTU) on the controller, and fails if the cluster cannot be read.

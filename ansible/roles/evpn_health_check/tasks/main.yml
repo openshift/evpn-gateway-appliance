@@ -8,13 +8,16 @@
 # Health checks run on all hosts, but tasks are conditional on group membership.
 
 # Resolve the workload peers when none are known yet (deploy flow or static
-# inventory); once one host has discovered them, the rest skip.
+# inventory); once one host has discovered them, the rest skip. The relay
+# hosts discover them, or the appliances in a run without the relay.
 - name: Discover OCP frr-k8s workload peers
   ansible.builtin.include_role:
     name: evpn_cloud_infra
     tasks_from: discover_peers
   when:
-    - "'cloud_infra' in group_names"
+    - >-
+      'cloud_infra' in group_names or
+      ansible_play_hosts_all | intersect(groups['cloud_infra'] | default([])) | length == 0
     - groups['cloud_workload'] | default([]) | length == 0
 
 # ═══════════════════════════════════════════════════════════════
@@ -182,3 +185,9 @@
   loop_control:
     label: "VNI {{ 10000 + item.vlan }} ({{ item.name }})"
   when: "'onprem_appliances' in group_names"
+
+- name: Record the loss and RTT baseline to the workload VTEP
+  ansible.builtin.include_tasks: baseline.yml
+  when:
+    - "'onprem_appliances' in group_names"
+    - tunnel.type in ['wireguard', 'ipsec']

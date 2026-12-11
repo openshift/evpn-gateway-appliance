@@ -13,6 +13,8 @@ spec:
     topology: Layer2
     layer2:
       role: Primary
+      # Within WireGuard's 1370-byte budget; the kind inventory declares it (evpn_health_check_workload_mtu).
+      mtu: 1300
       # 10.42.1.1 belongs to the appliance. OVN keeps its gateway in .240/28.
       subnets:
         - 10.42.1.0/24

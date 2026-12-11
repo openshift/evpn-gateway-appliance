@@ -1,0 +1,13 @@
+---
+# Read-only transport preflight: no changes made. deploy.yml imports it after input validation.
+# Usage: ansible-playbook playbooks/preflight.yml
+
+- name: Check the transport before deployment
+  hosts: onprem_appliances:cloud_infra
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Run the transport preflight
+      ansible.builtin.include_role:
+        name: evpn_health_check
+        tasks_from: preflight

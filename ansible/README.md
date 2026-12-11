@@ -30,6 +30,7 @@ playbooks/
 ├── deploy.yml                      Deploy the relay and the on-prem appliance
 ├── validate_inputs.yml             Check appliance and relay inputs without deploying
 ├── health-check.yml                Validation only
+├── preflight.yml                   Read-only transport checks (deploy.yml runs them first)
 ├── provision-aws.yml               Provision AWS infra, update inventory
 ├── teardown.yml                    Remove appliance/relay/VTEP configuration
 └── teardown-aws.yml                Destroy AWS infrastructure (irreversible)
@@ -158,6 +159,11 @@ ones (`tunnel`, `bgp`, `stretches`) are normally set once in
   (disposable labs only). See that role's README.
 - **`evpn_aws_infra_aws_region`** — cross-check it matches the region you intend to
   provision in.
+- **`evpn_health_check_workload_mtu`** (WireGuard and IPsec): your CUDN/VLAN IP MTU. Unset (0), the
+  preflight reads it from the cluster on the control node, as peer discovery does, and fails if it cannot.
+- **`evpn_health_check_accept_internet_mode_limits`** must be `true` for WireGuard or
+  IPsec. Set both in `group_vars/all.yml`, which provisioning reads on the control node. See the
+  [`evpn_health_check` README](roles/evpn_health_check/README.md#transport-preflight-tasks_from-preflight).
 
 ## Input validation
 

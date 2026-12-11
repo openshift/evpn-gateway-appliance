@@ -101,8 +101,9 @@ MTU/MSS/DF control yet.
 - The on-prem networking (nmstate, `tasks/nm_networking.yml`) is exercised by
   the Molecule lane against a veth stand-in trunk; it is not yet validated
   against actual hardware or a real tagged customer trunk (source-audit.md).
-- This role configures WireGuard and IPsec endpoints; `direct-connect` selects an
-  externally configured underlay.
+- This role configures WireGuard and IPsec endpoints; `direct-connect` uses an
+  externally configured routed underlay. Its transport preflight is deferred;
+  only the common health checks run until Direct Connect support is added.
 - WireGuard and EVPN have no inbound/outbound route policy beyond a
   defensive EVPN `maximum-prefix`; IPsec underlay IPv4 has the VPC/VTEP prefix
   lists described above. See the comment at the top of
