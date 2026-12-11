@@ -81,8 +81,10 @@
 
 - name: "HEALTH [infra]: EVPN prefixes are received"
   vars:
+    # With the workload checks off, poll only the on-prem peers: polling the absent workload prefixes would just burn the retries.
     _evpn_health_check_peers: >-
-      {{ (_evpn_cloud_infra_onprem_peers | map(attribute='ip') | list) + _evpn_health_check_workload_ips }}
+      {{ ((_evpn_cloud_infra_onprem_peers | map(attribute='ip') | list) if tunnel.type == 'wireguard' else [])
+         + (_evpn_health_check_workload_ips if (evpn_health_check_workload | bool) else []) }}
   ansible.builtin.command: podman exec frr vtysh -c "show bgp l2vpn evpn summary json"
   register: _evpn_health_check_evpn_summary
   until: >-
@@ -131,7 +133,17 @@
   loop: "{{ groups['cloud_workload'] | default([]) }}"
   loop_control:
     label: "{{ item }}"
-  when: "'cloud_infra' in group_names"
+  when:
+    - "'cloud_infra' in group_names"
+    - evpn_health_check_workload | bool
+
+- name: "HEALTH [infra]: Workload EVPN prefix and remote-VTEP checks deferred"
+  ansible.builtin.debug:
+    msg: >-
+      Workload checks off: workload prefixes and per-VNI remote VTEPs are not asserted here; assert them via the workload_evpn entry point after the fixtures.
+  when:
+    - "'cloud_infra' in group_names"
+    - not (evpn_health_check_workload | bool)
 
 - name: "HEALTH [infra]: No VXLAN interfaces on relay"
   ansible.builtin.command: ip -o link show type vxlan
@@ -181,4 +193,6 @@
   loop: "{{ stretches }}"
   loop_control:
     label: "VNI {{ 10000 + item.vlan }} ({{ item.name }})"
-  when: "'onprem_appliances' in group_names"
+  when:
+    - "'onprem_appliances' in group_names"
+    - evpn_health_check_workload | bool

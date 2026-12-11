@@ -36,6 +36,7 @@ export CONTAINERLAB_RUNTIME="podman"
 # the work dir at the same path here and on the host so the EE can bind the staged files.
 ee_playbook() {
 	local pb="$1"
+	shift
 	echo ">> ansible-playbook ${pb} (via execution environment: $EGA_EE_IMAGE)"
 	podman-remote --url "unix://${EGA_RUNTIME_SOCK}" run --rm --net=host --user 0 \
 		-v "${EGA_WORK_DIR}:${EGA_WORK_DIR}:Z" \
@@ -44,7 +45,7 @@ ee_playbook() {
 		-w "${lab_dir}" \
 		"$EGA_EE_IMAGE" \
 		ansible-playbook -i "${lab_dir}/inventory/hosts.yml" \
-			"$pb" \
+			"$pb" "$@" \
 			-u root --private-key "$ssh_key" 2>&1 | tee -a "${lab_dir}/ansible.log"
 }
 
@@ -58,8 +59,8 @@ run_scenario() (
 		echo "error: unknown e2e scenario: $scenario (no $scenario_file)" >&2
 		exit 2
 	fi
-	# Topology selection and any kubeconfig belong to the scenario, not the caller's environment.
-	unset EGA_TOPOLOGY
+	# Topology selection, any kubeconfig and the workload health-check opt-in are scenario-owned, not caller-owned.
+	unset EGA_TOPOLOGY EGA_HEALTH_CHECK_WORKLOAD
 	# Scenario definitions are repository-controlled.
 	# shellcheck disable=SC1090
 	source "$scenario_file"
@@ -158,6 +159,7 @@ run_scenario() (
 	cp -rL "$inventory_src" "${lab_dir}/inventory"
 
 	# Each scenario owns its ordered setup, deploy and validation playbooks.
+	# EGA_HEALTH_CHECK_WORKLOAD=1 opts the deploy call into the workload-dependent health checks (JSON extra var, a real boolean) where the workload fixtures exist at deploy time.
 	read -r -a playbooks <<< "$EGA_PLAYBOOKS"
 	for playbook in "${playbooks[@]}"; do
 		# deploy leaves the lab up for inspection, so it skips the product teardown and its checks.
@@ -165,7 +167,11 @@ run_scenario() (
 			echo ">> stage=deploy; skipping ${playbook}"
 			continue
 		fi
-		ee_playbook "$playbook"
+		deploy_args=()
+		if [ "$playbook" = network.evpn_gateway.deploy ] && [ "${EGA_HEALTH_CHECK_WORKLOAD:-0}" = 1 ]; then
+			deploy_args=(-e '{"evpn_health_check_workload":true}')
+		fi
+		ee_playbook "$playbook" ${deploy_args[@]+"${deploy_args[@]}"}
 	done
 	echo ">> scenario ${scenario} complete"
 )

@@ -1,3 +1,5 @@
 ---
 # AWS tunnel telemetry needs AWS credentials on the controller; emulated labs set it false.
 evpn_health_check_vpn_telemetry: "{{ tunnel.type == 'ipsec' }}"
+# Run the workload-object-dependent checks (workload prefixes, per-VNI remote VTEPs) only where the workload side advertises routes.
+evpn_health_check_workload: false

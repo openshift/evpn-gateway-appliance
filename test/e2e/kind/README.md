@@ -11,7 +11,11 @@ alongside `emulated`). `scenarios/kind.env` defines its topology
 sequence. `EGA_STAGE=deploy` leaves the cluster and containerlab up;
 `EGA_STAGE=destroy` tears both down. Any other exit destroys them.
 
-After the deploy, the scenario runs `network.evpn_gateway_test.evpn_l2_reachability`:
+After the deploy (which keeps the health-check role defaults — the workload-dependent validations need the test fixtures below), the sequence runs
+`network.evpn_gateway_test.evpn_cudn_fixture` — the primary CUDN and its
+route advertisements applied as post-deploy test fixtures, then the
+workload EVPN validations — and
+`network.evpn_gateway_test.evpn_l2_reachability`:
 an agnhost pod on the primary CUDN whose type-2 route and stretched address
 the appliance must reach.
 
@@ -33,8 +37,10 @@ netfilter off before that chart install.
 
 FRR in the frr-k8s manifest is `quay.io/frrouting/frr:10.4.3`. The controller
 image is `quay.io/metallb/frr-k8s:main`. `setup-cluster.sh` applies
-`manifests/frrconfiguration.yml` after the speakers are up, then the VTEP,
-the production CUDN, and the route advertisement.
+`manifests/frrconfiguration.yml` after the speakers are up, then the VTEP.
+The CUDN and route advertisements are NOT cluster setup: the production
+deploy must succeed without them, so `evpn_kind_workload`'s `cudn` tasks
+apply them as post-deploy fixtures.
 
 Containerlab runs the appliance, the relay (`10.100.0.1`), and the transit
 gateway. The transit gateway's eth1 is attached to the `ega-kind-br` bridge.
