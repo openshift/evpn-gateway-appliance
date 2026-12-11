@@ -1,0 +1,6 @@
+---
+cloud_infra:
+  hosts:
+    ega-wgkeys-relay:
+      ansible_connection: containers.podman.podman
+      ansible_podman_executable: podman-remote

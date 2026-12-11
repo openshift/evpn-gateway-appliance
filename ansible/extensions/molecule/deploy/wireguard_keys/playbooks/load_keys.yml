@@ -1,0 +1,9 @@
+---
+- name: Load the WireGuard keys
+  hosts: cloud_infra
+  gather_facts: false
+  tasks:
+    - name: Run the key loading alone
+      ansible.builtin.include_role:
+        name: network.evpn_gateway.evpn_cloud_infra
+        tasks_from: wireguard_keys

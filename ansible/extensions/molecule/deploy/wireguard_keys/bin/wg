@@ -1,0 +1,3 @@
+#!/bin/sh
+# The role runs wg genkey and wg pubkey on the CI controller, which lacks wireguard-tools.
+exec podman-remote exec -i "${EGA_WG_RELAY:?}" wg "$@"
