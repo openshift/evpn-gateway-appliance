@@ -85,8 +85,8 @@
   changed_when: false
   when: tunnel.type | default('wireguard') == 'ipsec'
 
-# DISABLED pending the isolation-model decision — destined for the pytest/testinfra
-# layer as an xfail (see test/e2e/README.md). Carried over from evpn_health_check:
+# DISABLED pending the isolation-model decision (open question in
+# plans/context/evpn-aws/e2e-ci-plan.md). Carried over from evpn_health_check:
 # it fails today because prod reaches staging via L3 routing (ttl=63, one routed
 # hop), not an L2 VLAN leak (ttl=64) — the VMs are in different subnets, so the
 # appliance routes between them and nothing isolates the tenants at L3.
