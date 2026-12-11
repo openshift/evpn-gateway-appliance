@@ -17,6 +17,29 @@
         _deployed_frr_invocation: "{{ _frr_invocation.stdout }}"
         _deployed_frr_pid: "{{ _frr_pid.stdout }}"
 
+# A multihoming appliance carries EVPN MH settings on interfaces that outlive the FRR reconcile; FRR
+# refuses `no interface` for an existing one. Stand in with the veth peer of the foreign trunk, carrying
+# the Ethernet Segment and uplink settings, saved.
+- name: Configure EVPN multihoming on a live interface
+  hosts: onprem_appliances
+  gather_facts: false
+  tasks:
+    - name: Configure and save EVPN multihoming settings on it
+      ansible.builtin.command:
+        argv: [podman, exec, frr, vtysh, -c, configure terminal, -c, interface cpe, -c, evpn mh es-id 1,
+               -c, evpn mh es-sys-mac 02:65:67:61:00:01, -c, evpn mh uplink, -c, end, -c, write memory]
+      changed_when: true
+
+    - name: Read FRR state with the multihoming settings
+      ansible.builtin.include_tasks: read_frr.yml
+
+    - name: Require the multihoming settings in the running and saved configuration
+      ansible.builtin.assert:
+        that:
+          - _frr_running.stdout is search('(?m)^\\s*evpn mh ' ~ item)
+          - (_frr_saved.content | b64decode) is search('(?m)^\\s*evpn mh ' ~ item)
+      loop: [es-id 1, es-sys-mac, uplink]
+
 - name: Tear down the deployed fabric through the shipped playbook
   ansible.builtin.import_playbook: network.evpn_gateway.teardown
 

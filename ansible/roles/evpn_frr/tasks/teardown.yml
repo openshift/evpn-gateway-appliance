@@ -1,5 +1,43 @@
 ---
+# frr-reload.py turns a missing interface stanza into `no interface`, which FRR rejects while the interface
+# exists. Keep a bare stanza for each configured interface that still exists, so the reload removes its
+# settings line by line. Retry until the same vtysh session that dumped the running configuration still
+# reaches zebra and mgmtd. The startup file covers settings FRR has not loaded yet.
+- name: Read the live interfaces named in FRR's running or startup configuration
+  ansible.builtin.shell: |
+    set -eo pipefail
+    running=
+    if systemctl is-active --quiet frr-container.service; then
+      running=$(podman exec frr vtysh -c 'show running-config' -c 'show daemons' 2>&1)
+      printf '%s\n' "$running" | awk '
+        /^Warning: connecting to / { reconnect = 1 }
+        { last = $0 }
+        END { exit (reconnect ||
+                    last !~ /(^|[[:space:]])zebra([[:space:]]|$)/ ||
+                    last !~ /(^|[[:space:]])mgmtd([[:space:]]|$)/) }'
+    fi
+    startup=
+    if [ -e /etc/frr/frr.conf ]; then startup=$(cat /etc/frr/frr.conf); fi
+    printf '%s\n%s\n' "$running" "$startup" | awk '/^interface[[:space:]]/ && NF >= 2 { print $2 }' |
+      while IFS= read -r name; do
+        if [ -d "/sys/class/net/$name" ]; then printf '%s\n' "$name"; fi
+      done | LC_ALL=C sort -u
+  register: _evpn_frr_configured_interfaces
+  until: _evpn_frr_configured_interfaces.rc == 0
+  retries: 30
+  delay: 1
+  changed_when: false
+  check_mode: false
+
 - name: Reconcile FRR to its unconfigured appliance baseline
   ansible.builtin.include_tasks: main.yml
   vars:
-    evpn_frr_config_template: "{{ role_path }}/files/empty.conf"
+    evpn_frr_config_template: "{{ role_path }}/templates/teardown.conf.j2"
+
+# The bare stanzas are reload input only: FRR saves no empty interface stanzas, so leave the
+# baseline as the desired file and a repeat teardown renders it unchanged.
+- name: Restore the baseline desired configuration after the interface cleanup
+  ansible.builtin.copy:
+    src: empty.conf
+    dest: /etc/frr/desired/frr.conf
+    mode: "0644"

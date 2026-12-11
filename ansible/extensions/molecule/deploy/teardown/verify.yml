@@ -29,7 +29,7 @@
           - (_frr_desired.content | b64decode) == 'frr defaults traditional\n!\nend\n'
           - "'frr defaults traditional' in _running_lines"
           - "'frr defaults traditional' in _saved_lines"
-          - _config is not search('(?m)^\s*(router bgp |neighbor |address-family |vni |route-target |ip route )')
+          - _config is not search('(?m)^\s*(router bgp |neighbor |address-family |vni |route-target |ip route |evpn mh )')
           - _frr_invocation.stdout | length > 0
           - _frr_pid.stdout | int > 0
           - _frr_invocation.stdout == (_deployed_frr_invocation | default(_frr_invocation.stdout))
@@ -105,7 +105,7 @@
         that:
           - "['wg0', 'trunk-br', 'br-vni10100', 'vxlan10100', 'trunk.100'] | intersect(_names) | length == 0"
           - "'keep0' in _names"
-          - "'onprem_appliances' not in group_names or 'trunk0' in _names"
+          - "'onprem_appliances' not in group_names or ['trunk0', 'cpe'] is subset(_names)"
 
     - name: Read the unrelated tunnel configuration
       ansible.builtin.slurp:
