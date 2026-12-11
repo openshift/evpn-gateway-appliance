@@ -26,7 +26,6 @@ exit
 !
 {% endfor %}
 {% endif %}
-{% set evpn_peer = hostvars[infra_relay_host].private_ip if tunnel.type == 'ipsec' else tunnel.cloud_ip %}
 {% if tunnel.type == 'ipsec' %}
 ip prefix-list EGA-AWS-OUT seq 5 permit {{ tunnel.network_cidr | default('10.44.44.0/24') }}
 ip prefix-list EGA-AWS-IN seq 5 permit {{ infra_vpc_cidr | default('10.100.0.0/16') }}
@@ -52,15 +51,17 @@ router bgp {{ bgp.onprem_asn }}
  neighbor {{ t.aws_inside_ip }} graceful-restart-disable
 {% endfor %}
 {% endif %}
+{% for evpn_peer in _evpn_onprem_appliance_relay_peers %}
  neighbor {{ evpn_peer }} remote-as {{ bgp.infra_asn }}
  neighbor {{ evpn_peer }} description infra-relay
-{% if _evpn_onprem_appliance_multihoming %}
+{% if _evpn_onprem_appliance_multihoming or _evpn_onprem_appliance_relay_peers | length == 2 %}
  neighbor {{ evpn_peer }} bfd
 {% endif %}
 {% if tunnel.type == 'ipsec' %}
  neighbor {{ evpn_peer }} ebgp-multihop 4
  neighbor {{ evpn_peer }} update-source {{ tunnel.onprem_ip }}
 {% endif %}
+{% endfor %}
  !
  address-family ipv4 unicast
   network {{ tunnel.network_cidr | default('10.44.44.0/24') }}
@@ -72,14 +73,18 @@ router bgp {{ bgp.onprem_asn }}
   neighbor {{ t.aws_inside_ip }} soft-reconfiguration inbound
 {% endfor %}
 {% else %}
+{% for evpn_peer in _evpn_onprem_appliance_relay_peers %}
   neighbor {{ evpn_peer }} activate
   neighbor {{ evpn_peer }} soft-reconfiguration inbound
+{% endfor %}
 {% endif %}
  exit-address-family
  !
  address-family l2vpn evpn
+{% for evpn_peer in _evpn_onprem_appliance_relay_peers %}
   neighbor {{ evpn_peer }} activate
   neighbor {{ evpn_peer }} maximum-prefix {{ bgp.max_prefix | default(1000) }}
+{% endfor %}
   advertise-all-vni
 {% for s in stretches %}
 {% set vni = 10000 + s.vlan %}

@@ -11,7 +11,7 @@ all:
     tunnel:
       type: "{{ _transport | default('direct-connect') }}"
       onprem_ip: "{{ _onprem_ip | default('10.44.44.1') }}"
-      cloud_ip: 10.44.44.2
+      cloud_ip: "{{ _cloud_ip | default('10.44.44.2') }}"
     _valid_bgp: {onprem_asn: 65044, infra_asn: 65100, workload_asn: 65200}
     bgp: "{{ _valid_bgp }}"
     _valid_stretches:
@@ -23,6 +23,8 @@ all:
       hosts:
         relay-valid: {}
         relay-invalid:
+          _cloud_ip: 10.44.44.3
+          private_ip: 10.100.1.1
           bgp: "{{ _valid_bgp | combine({'onprem_asn': 0} if _invalid_group == 'cloud_infra' else {}) }}"
     onprem_appliances:
       hosts:

@@ -174,3 +174,10 @@ yielding ESI `03:02:65:67:61:00:01:00:00:01`. The anycast SVI MAC is
 Use direct-connect with a unique `tunnel.onprem_ip` and `bgp.onprem_asn` on
 each host. The role discovers the uplink from the route to `tunnel.cloud_ip`.
 The relay derives the appliance neighbors from inventory and enables BFD.
+
+For relay HA, place both relays in `cloud_infra` and use the same routed
+transport and infra ASN as the appliance. With direct-connect, FRR peers
+with both relays' distinct `tunnel.cloud_ip` addresses. Set each appliance's
+`tunnel.cloud_ip` to one of those addresses for uplink discovery. With IPsec,
+FRR uses the relay `private_ip` addresses reached through AWS. BFD is enabled
+on both relay sessions.

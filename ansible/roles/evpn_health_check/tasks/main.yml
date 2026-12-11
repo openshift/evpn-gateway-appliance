@@ -20,6 +20,15 @@
 # ═══════════════════════════════════════════════════════════════
 # Common checks (all hosts)
 # ═══════════════════════════════════════════════════════════════
+- name: Resolve on-prem relay addresses for the session check
+  ansible.builtin.set_fact:
+    _evpn_health_check_relay_peers: >-
+      {{ (groups['cloud_infra'] | map('extract', hostvars, ['tunnel', 'cloud_ip']) | list)
+         if groups.get('cloud_infra', []) | length == 2 else [tunnel.cloud_ip] }}
+  when:
+    - "'onprem_appliances' in group_names"
+    - tunnel.type != 'ipsec'
+
 - name: "HEALTH: FRR container is running"
   ansible.builtin.command: podman ps --format '{{ '{{' }}.Names{{ '}}' }}' --filter name=^frr$
   register: _evpn_health_check_frr_ps
@@ -157,9 +166,12 @@
     set -o pipefail;
     podman exec frr vtysh -c "show bgp summary json" |
     python3 -c "import sys,json; d=json.load(sys.stdin);
-    p=d['ipv4Unicast']['peers']['{{ tunnel.cloud_ip }}'];
+    p=d['ipv4Unicast']['peers']['{{ item }}'];
     assert p['state']=='Established', f'state={p[\"state\"]}'"
   changed_when: false
+  loop: "{{ _evpn_health_check_relay_peers }}"
+  loop_control:
+    label: "{{ item }}"
   when:
     - "'onprem_appliances' in group_names"
     - tunnel.type != 'ipsec'

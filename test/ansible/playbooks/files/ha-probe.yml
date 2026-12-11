@@ -1,0 +1,12 @@
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ha-probe
+  namespace: ega-evpn
+spec:
+  containers:
+    # Already used by the frr-k8s daemonset. Run only its Alpine ping utility.
+    - name: probe
+      image: quay.io/frrouting/frr:10.4.3
+      command: [sleep, "3600"]

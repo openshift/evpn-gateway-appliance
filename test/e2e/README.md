@@ -41,8 +41,8 @@ multi-scenario runs must use the default `full` lifecycle.
 ## CORENET-7502 coverage boundary
 
 The `multihoming` scenario runs the collection's normal deploy playbook for
-both appliances, the relay, and the workload VTEP, then runs the multihoming
-assertions. Run both scenarios in the shared lane with:
+both appliances and both relays, discovers the kind workload VTEPs, then runs the multihoming
+assertions. Run the emulated baseline and multihoming scenarios in the shared lane with:
 
 ```bash
 EGA_SCENARIOS=emulated,multihoming test/e2e/run_remote.sh
@@ -59,17 +59,17 @@ pretending that a plain Linux bridge implements vendor-specific MLAG.
 Both appliances run FRR EVPN-MH with the same numeric discriminator and system MAC,
 which produces the shared Type-3 ESI. Both appliance modes use one fixed-VNI VXLAN
 device per stretch, attached to the shared bridge as an access port;
-this avoids requiring the SVD-only NetworkManager/nmstate attributes. VLANs 100, 200,
-and 300 are trunked across it.
+this avoids requiring the SVD-only NetworkManager/nmstate attributes. The kind workload
+uses the production stretch (VLAN 100, VNI 10100).
 
 The lane checks the following behavior.
 
 - both edge links in one LACP aggregator and a shared Ethernet Segment with a common
   anycast gateway IP/MAC;
-- live BFD between each appliance and the relay, and receipt of peer Type-1 and Type-4
-  routes over eBGP through that relay;
+- live BFD between each appliance and both relays, and receipt of peer Type-1 and Type-4
+  routes over eBGP through the relays;
 - DF election with equal preferences and takeover after the access link alone
-  goes down. Appliance A keeps its BGP and BFD sessions with the relay and
+  goes down. Appliance A keeps its BGP and BFD sessions with both relays and
   withdraws its Type-1 Ethernet A-D per-ES route, leaving appliance B as the
   sole active EVPN next hop for the edge MAC;
 - DF takeover after the appliance uplink goes down, FRR requests access
@@ -87,10 +87,30 @@ physical power loss, cable pulls, and NSX/DVS behavior need separate validation.
 Flood suppression on a supported FRR payload is also a separate qualification
 step. [Upstream FRR split-horizon work](https://github.com/FRRouting/frr/pull/23741)
 
-The scenario uses distinct appliance ASNs and a single relay, following the PR review
-direction. The earlier appliance plan proposed a shared ASN with direct iBGP or
-`allowas-in`. With unique ASNs, the relay preserves the original VTEP next hops and
+The scenario uses distinct appliance ASNs and two relays. The earlier appliance plan proposed a shared ASN with direct iBGP or
+`allowas-in`. With unique ASNs, the relays preserve the original VTEP next hops and
 neither appliance needs a direct peer session or relaxed AS-path loop checks.
+
+## CORENET-7503 end-to-end HA
+
+The `multihoming` scenario connects a multihomed pair of appliances and a shared LACP
+edge to two EVPN relays. The relays reach OVN-Kubernetes and FRR-K8s through the
+emulated transit gateway. The production playbook discovers the workload VTEPs
+from Kubernetes and checks the sessions to both relays before the outage test.
+
+The transit gateway carries VXLAN directly between the appliances and kind VTEPs.
+The test disconnects each relay's fabric link in turn and checks that BFD detects
+the outage on both appliances. Each appliance must retain the other's Type-1 and
+Type-4 routes through the surviving relay, and the probe's kind speaker must
+retain both appliance next hops. The test requires zero packet loss in each
+direction between the edge and the production pod after convergence. It restores
+the relay's link and waits for its EVPN prefixes to return before the next outage. The scenario also runs the appliance and access-link failure
+checks described above. The separate `kind` scenario remains the single-appliance
+WireGuard baseline with a real workload.
+
+```bash
+sudo EGA_SCENARIOS=multihoming test/e2e/run.sh
+```
 
 ## Layout
 
@@ -106,12 +126,14 @@ test/
     entrypoint_molecule.sh  molecule in-container steps: test selected scenarios
     topology/
       emulated.clab.yml   the emulated fabric
-      kind.clab.yml       appliance, relay, and TGW attached to the kind network bridge
+      kind.clab.yml       single-appliance WireGuard with a kind workload
+      multihoming.clab.yml multihomed appliances and dual relays with a kind workload
       ipsec.clab.yml      the IPsec variant (TGW as the AWS VPN endpoint)
     inventory/
       emulated/           e2e Ansible inventory + group_vars for the emulated fabric
-      kind/               e2e Ansible inventory + group_vars for the kind scenario
-      ipsec/              multihoming pair, shared multihoming/ group_vars plus IPsec host_vars
+      kind/               inventory for the single-appliance kind scenario
+      multihoming/        inventory for the combined HA scenario
+      ipsec/              multihoming pair over IPsec, with its own stretches and VPN host_vars
     scenarios/            *.env definitions: topology, inventory, ordered playbooks
     kind/                 kind scenario assets: cluster config, setup-cluster.sh, manifests
     ee/                   execution-environment definition + build.sh (make ee-image)
@@ -219,7 +241,7 @@ sudo EGA_SCENARIOS=emulated EGA_STAGE=destroy test/e2e/run.sh
 ## Transport scenarios
 
 `emulated` runs the WireGuard transport and `ipsec` the IPsec one. The `ipsec` inventory
-reuses the `multihoming` stretches and physical trunk settings, adding `group_vars/all/ipsec.yml`.
+reuses the physical trunk settings and defines its own stretches and VPN settings.
 Its two appliances have ASNs 65044/65045 and VTEPs 10.44.44.1/10.44.44.5, advertising independent /32s
 inside the shared 10.44.44.0/24. They share ESI `03:02:65:67:61:00:01:00:00:01`, anycast gateways and
 a bonded edge host with one LACP member per appliance. The shared simulator creates one set of VM

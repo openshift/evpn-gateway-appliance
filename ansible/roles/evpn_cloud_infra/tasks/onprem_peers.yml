@@ -8,7 +8,7 @@
     _evpn_cloud_infra_onprem_peers: >-
       {{ _evpn_cloud_infra_onprem_peers +
          [{'name': item, 'ip': hostvars[item].tunnel.onprem_ip,
-           'asn': hostvars[item].bgp.onprem_asn, 'bfd': groups['onprem_appliances'] | length == 2}] }}
+           'asn': hostvars[item].bgp.onprem_asn, 'bfd': _evpn_cloud_infra_bfd}] }}
   loop: "{{ groups.get('onprem_appliances', []) }}"
 
 # A standalone relay without appliance inventory can peer with one appliance.
@@ -19,5 +19,5 @@
       - name: onprem-appliance
         ip: "{{ tunnel.onprem_ip }}"
         asn: "{{ bgp.onprem_asn }}"
-        bfd: false
+        bfd: "{{ _evpn_cloud_infra_bfd }}"
   when: not groups.get('onprem_appliances', [])

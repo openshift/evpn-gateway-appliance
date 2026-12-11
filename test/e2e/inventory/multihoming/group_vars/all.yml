@@ -1,28 +1,28 @@
 ---
-# Common values for the emulated multihoming fabric. Per-appliance underlay
-# addresses and ASNs remain in hosts.yml because they are intentionally unique.
-infra_relay_host: relay
+trunk_interface: eth1
+infra_relay_host: relay-a
+
+infra_vpc_cidr: 10.100.0.0/16
+# Kind bridge prefix. The topology routes this via the TGW, and the VTEP uses it.
+workload_vpc_cidr: 10.89.0.0/24
+ocp_pod_network_cidr: 10.244.0.0/16
+
 bgp:
   onprem_asn: 65044
   infra_asn: 65100
   workload_asn: 65200
 
-monitoring:
-  frr_exporter: false
-  node_exporter: false
 stretches:
   - vlan: 100
     name: production
     subnet: 10.42.1.0/24
     onprem_gateway: 10.42.1.1
     cloud_gateway: 10.42.1.2
-  - vlan: 200
-    name: staging
-    subnet: 10.42.2.0/24
-    onprem_gateway: 10.42.2.1
-    cloud_gateway: 10.42.2.2
-  - vlan: 300
-    name: management
-    subnet: 10.42.3.0/24
-    onprem_gateway: 10.42.3.1
-    cloud_gateway: 10.42.3.2
+
+monitoring:
+  node_exporter: false
+  frr_exporter: false
+
+# frr-k8s pod discovery inputs for the cloud infra role.
+frr_kubernetes_namespace: frr-k8s-system
+frr_kubernetes_label: app=frr-k8s

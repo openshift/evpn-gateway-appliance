@@ -1,0 +1,2 @@
+---
+_evpn_cloud_infra_bfd: "{{ groups.get('onprem_appliances', []) | length == 2 or groups.get('cloud_infra', []) | length == 2 }}"

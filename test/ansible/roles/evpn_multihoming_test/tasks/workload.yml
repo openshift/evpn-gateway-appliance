@@ -1,6 +1,9 @@
 ---
 - name: Verify the baseline VXLAN path and learn the edge MAC
-  ansible.builtin.command: ping -c 5 -W 1 -I br-vni10100 {{ edge_ip }}
+  kubernetes.core.k8s_exec:
+    namespace: ega-evpn
+    pod: ha-probe
+    command: ping -c 5 -W 1 {{ edge_ip }}
   register: baseline_ping
   changed_when: false
   retries: 10
@@ -63,4 +66,4 @@
     - frr_after.stdout != frr_before.stdout
 
 - name: Verify the recovered appliance's EVPN path and traffic
-  ansible.builtin.include_tasks: multihoming_recovery.yml
+  ansible.builtin.include_tasks: multihoming_kind_recovery.yml

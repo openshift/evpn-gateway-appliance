@@ -77,13 +77,14 @@
       {{ inventory_hostname }} did not configure the shared anycast MAC
       on trunk.100.
 
-- name: Verify the live BFD session to the relay
-  ansible.builtin.command: podman exec frr vtysh -c "show bfd peer {{ tunnel.cloud_ip }} json"
+- name: Verify the live BFD session to both relays
+  ansible.builtin.command: podman exec frr vtysh -c "show bfd peer {{ hostvars[item].tunnel.cloud_ip }} json"
   register: bfd_peer
   changed_when: false
   retries: 20
   delay: 2
   until: bfd_peer.rc == 0 and (bfd_peer.stdout | from_json).status | default('') == 'up'
+  loop: "{{ groups['cloud_infra'] }}"
 
 - name: Verify the peer's Type-1 Ethernet A-D routes for each stretch
   ansible.builtin.command: >-

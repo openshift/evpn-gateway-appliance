@@ -1,7 +1,71 @@
 ---
-# CORENET-7502 assertions after network.evpn_gateway.deploy.
+- name: Discover the workload speakers and verify baseline traffic
+  hosts: localhost
+  any_errors_fatal: true
+  gather_facts: false
+  vars:
+    ha_kubeconfig: "{{ lookup('ansible.builtin.env', 'KUBECONFIG') }}"
+    ha_relay: "{{ hostvars[groups['cloud_infra'] | first] }}"
+  tasks:
+    - name: Create the probe pod on the production stretch
+      kubernetes.core.k8s:
+        kubeconfig: "{{ ha_kubeconfig }}"
+        src: "{{ playbook_dir }}/files/ha-probe.yml"
+        state: present
+        wait: true
+        wait_condition:
+          type: Ready
+          status: "True"
+        wait_timeout: 180
+
+    - name: Read the running frr-k8s pods
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ ha_kubeconfig }}"
+        api_version: v1
+        kind: Pod
+        namespace: "{{ ha_relay.frr_kubernetes_namespace }}"
+        label_selectors: ["{{ ha_relay.frr_kubernetes_label }}"]
+        field_selectors: [status.phase=Running]
+      register: ha_speakers
+
+    - name: Read the probe pod on the EVPN network
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ ha_kubeconfig }}"
+        api_version: v1
+        kind: Pod
+        namespace: ega-evpn
+        name: ha-probe
+      register: ha_probe
+
+    - name: Check that the cluster has workload speakers and a probe on the stretch
+      ansible.builtin.assert:
+        that:
+          - ha_speakers.resources | length > 0
+          - ha_probe.resources | length == 1
+
+    - name: Read the probe's EVPN network address
+      vars:
+        ha_pod_networks: "{{ ha_probe.resources[0].metadata.annotations['k8s.ovn.org/pod-networks'] | from_json }}"
+      ansible.builtin.set_fact:
+        ha_probe_ip: "{{ ha_pod_networks['ega-evpn/ega-evpn-production'].ip_address | ansible.utils.ipaddr('address') }}"
+
+    - name: Check the probe address belongs to the stretch
+      ansible.builtin.assert:
+        that: ha_probe_ip | ansible.utils.ipaddr(ha_relay.stretches[0].subnet) is truthy
+
+    - name: Wait for baseline traffic across VXLAN
+      ansible.builtin.command:
+        argv: [ping, -I, edge-br.100, -c, "5", -W, "1", "{{ ha_probe_ip }}"]
+      delegate_to: "{{ groups['edge_hosts'] | first }}"
+      register: baseline_traffic
+      until: baseline_traffic.rc == 0 and baseline_traffic.stdout is search(' 0% packet loss')
+      retries: 12
+      delay: 5
+      changed_when: false
+
 - name: Verify the edge LACP bundle has both appliances in one aggregator
   hosts: edge_hosts
+  any_errors_fatal: true
   become: true
   gather_facts: false
   tasks:
@@ -12,6 +76,7 @@
 
 - name: Validate the two deployed appliances
   hosts: onprem_appliances
+  any_errors_fatal: true
   become: true
   gather_facts: true
   tasks:
@@ -21,20 +86,28 @@
         tasks_from: appliances
 
 - name: Exercise the overlay during multihoming failures
-  hosts: cloud_workload
-  become: true
+  hosts: localhost
+  any_errors_fatal: true
   gather_facts: false
   vars:
     edge_ip: 10.42.1.10
-    workload_ip: "{{ (stretches | selectattr('vlan', 'equalto', 100) | first).cloud_gateway }}"
+    workload_ip: "{{ ha_probe_ip }}"
+    workload_speaker: >-
+      {{ ha_speakers.resources | selectattr('spec.nodeName', 'equalto', ha_probe.resources[0].spec.nodeName) | first }}
     edge_mac: '02:00:5e:00:10:10'
     esi: '03:02:65:67:61:00:01:00:00:01'
     failed_vtep: "{{ hostvars['appliance-a'].tunnel.onprem_ip }}"
     surviving_vtep: "{{ hostvars['appliance-b'].tunnel.onprem_ip }}"
     access_link: "{{ hostvars['appliance-a'].trunk_interface }}"
     ping_ok: '(?:^|\s)0(?:\.0+)?% packet loss(?:[,\s]|$)'
+  module_defaults:
+    kubernetes.core.k8s_exec:
+      kubeconfig: "{{ lookup('ansible.builtin.env', 'KUBECONFIG') }}"
   tasks:
     - name: Run the multihoming workload checks
       ansible.builtin.include_role:
         name: network.evpn_gateway_test.evpn_multihoming_test
         tasks_from: workload
+
+- name: Exercise relay outages after both appliances have recovered
+  ansible.builtin.import_playbook: relay_ha.yml

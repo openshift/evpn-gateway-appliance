@@ -3,7 +3,7 @@
 # CI image with the host runtime socket, so kind's node containers, the podman
 # network, and the host kernel modules are all host-side.
 #
-# usage: setup-cluster.sh <setup|teardown> <work_dir>
+# usage: setup-cluster.sh <setup|teardown> <work_dir> [relay_ips]
 #
 # setup creates the podman network (the containerlab bridge node ega-kind-br),
 # the kind cluster, and the ovn-kubernetes chart with frr-k8s and the EVPN
@@ -14,9 +14,10 @@ set -euo pipefail
 # kind's node containers are siblings on the host runtime; without this kind looks for docker.
 export KIND_EXPERIMENTAL_PROVIDER=podman
 
-cmd="${1:?usage: setup-cluster.sh <setup|teardown> <work_dir>}"
-work_dir="${2:?usage: setup-cluster.sh <setup|teardown> <work_dir>}"
+cmd="${1:?usage: setup-cluster.sh <setup|teardown> <work_dir> [relay_ips]}"
+work_dir="${2:?usage: setup-cluster.sh <setup|teardown> <work_dir> [relay_ips]}"
 self_dir="$(cd "$(dirname "$0")" && pwd)"
+relay_ips="${3:-}"
 
 cluster=ega-kind
 kubeconfig="${work_dir}/kubeconfig"
@@ -24,8 +25,6 @@ kubeconfig="${work_dir}/kubeconfig"
 kind_prefix=10.89.0.0/24
 kind_tgw_ip=10.89.0.2
 kind_bridge=ega-kind-br
-# The relay's infra-VPC address, also in the kind inventory group_vars.
-relay_private_ip=10.100.0.1
 
 teardown() {
 	# Only remove what this run created: the kind network name is fixed, so a
@@ -49,7 +48,9 @@ case "$cmd" in
 		teardown
 		exit 0
 		;;
-	setup) ;;
+	setup)
+		: "${relay_ips:?setup-cluster: setup requires relay addresses}"
+		;;
 	*)
 		echo "setup-cluster: unknown command: $cmd" >&2
 		exit 2
@@ -195,8 +196,13 @@ echo ">> frr-k8s ready"
 rollout frr-k8s-system deployment/frr-k8s-statuscleaner 180s
 rollout frr-k8s-system daemonset/frr-k8s-daemon 180s
 
-sed "s/RELAY_PRIVATE_IP/${relay_private_ip}/g" \
-	"${self_dir}/manifests/frrconfiguration.yml" > "${work_dir}/frrconfiguration.yml"
+# Keep the yq variable references literal.
+# shellcheck disable=SC2016
+EGA_KIND_RELAY_IPS="$relay_ips" yq '
+  .spec.bgp.routers[0].neighbors[0] as $neighbor |
+  .spec.bgp.routers[0].neighbors =
+    (strenv(EGA_KIND_RELAY_IPS) | split(" ") | map($neighbor * {"address": .}))
+' "${self_dir}/manifests/frrconfiguration.yml" > "${work_dir}/frrconfiguration.yml"
 kubectl --kubeconfig "$kubeconfig" apply -f "${work_dir}/frrconfiguration.yml"
 kubectl --kubeconfig "$kubeconfig" -n frr-k8s-system wait --for=condition=Ready pod -l app=frr-k8s --timeout=180s
 

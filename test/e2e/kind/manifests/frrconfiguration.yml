@@ -1,5 +1,5 @@
 ---
-# eBGP from frr-k8s (ASN 65200) to the relay. setup-cluster.sh replaces RELAY_PRIVATE_IP.
+# eBGP from frr-k8s (ASN 65200) to the relays. setup-cluster.sh renders one neighbor per relay.
 apiVersion: frrk8s.metallb.io/v1beta1
 kind: FRRConfiguration
 metadata:

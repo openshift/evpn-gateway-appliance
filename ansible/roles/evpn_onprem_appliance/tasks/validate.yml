@@ -109,6 +109,36 @@
       bgp.max_prefix must be between 1 and 4294967295
       (got {{ _evpn_onprem_appliance_max_prefix | to_json }}).
 
+- name: Limit cloud infra to two relays
+  ansible.builtin.assert:
+    that: groups.get('cloud_infra', []) | length <= 2
+    fail_msg: Define at most two relays in cloud_infra.
+
+- name: Validate each relay peer in a relay pair
+  vars:
+    _evpn_onprem_appliance_relay: "{{ hostvars[item] }}"
+    _evpn_onprem_appliance_relay_ip: >-
+      {{ (_evpn_onprem_appliance_relay.private_ip if tunnel.type == 'ipsec'
+          else _evpn_onprem_appliance_relay.tunnel.cloud_ip) | default('') }}
+  ansible.builtin.assert:
+    that:
+      - tunnel.type != 'wireguard'
+      - _evpn_onprem_appliance_relay.tunnel.type | default('') == tunnel.type
+      - _evpn_onprem_appliance_relay.bgp.infra_asn | default(0) | int == bgp.infra_asn | int
+      - _evpn_onprem_appliance_relay_ip | ansible.utils.ipv4('address') == _evpn_onprem_appliance_relay_ip
+      - _evpn_onprem_appliance_relay_ip != tunnel.onprem_ip
+    fail_msg: Two relays require a shared routed transport, matching infra ASNs, and valid appliance-facing peer addresses.
+  loop: "{{ groups.get('cloud_infra', []) }}"
+  when: groups.get('cloud_infra', []) | length == 2
+
+- name: Require distinct relay addresses in a relay pair
+  ansible.builtin.assert:
+    that:
+      - _evpn_onprem_appliance_relay_peers | unique | length == 2
+      - tunnel.type == 'ipsec' or tunnel.cloud_ip in _evpn_onprem_appliance_relay_peers
+    fail_msg: Each relay must have a distinct peer address, and routed uplink discovery needs one of those tunnel.cloud_ip addresses.
+  when: groups.get('cloud_infra', []) | length == 2
+
 # Argument specs accept numeric strings without rewriting role variables. Compare numeric values.
 - name: Require three distinct eBGP ASNs
   ansible.builtin.assert:
