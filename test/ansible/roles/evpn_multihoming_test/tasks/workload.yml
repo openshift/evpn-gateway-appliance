@@ -64,3 +64,64 @@
 
 - name: Verify the recovered appliance's EVPN path and traffic
   ansible.builtin.include_tasks: multihoming_recovery.yml
+
+- name: Exercise the startup hook with a MAC present before the ES attaches
+  vars:
+    test_mac: '02:00:5e:00:10:fe'
+  delegate_to: appliance-a
+  block:
+    - name: Stop FRR before seeding the access bond
+      ansible.builtin.systemd:
+        name: frr-container.service
+        state: stopped
+
+    - name: Seed the edge VLAN with a non-permanent static MAC
+      ansible.builtin.command: bridge fdb add {{ test_mac }} dev trunk-bond1 master vlan 100 static
+      changed_when: true
+
+    - name: Start FRR with its ES flush hook
+      ansible.builtin.systemd:
+        name: frr-container.service
+        state: started
+
+    - name: Identify this FRR startup in the journal
+      ansible.builtin.command: systemctl show -p InvocationID --value frr-container.service
+      register: evpn_multihoming_test_flush_start
+      changed_when: false
+
+    - name: Verify the startup hook found the test MAC without an ESI and flushed it
+      ansible.builtin.command: journalctl -o cat _SYSTEMD_INVOCATION_ID={{ evpn_multihoming_test_flush_start.stdout }}
+      register: evpn_multihoming_test_flush_journal
+      changed_when: false
+      retries: 5
+      delay: 1
+      until: >-
+        evpn_multihoming_test_flush_journal.stdout is search('(?m)^ES_FDB_FLUSHED (?:\S+ )*' ~ test_mac ~ '(?: |$)')
+
+    # No host owns this MAC. Model a fresh learn after the flush, once the ES is local.
+    - name: Relearn the test MAC on the restored access bond
+      ansible.builtin.command: bridge fdb add {{ test_mac }} dev trunk-bond1 master vlan 100 dynamic
+      changed_when: true
+
+    - name: Verify the workload receives the restored appliance's Type-2 route for the relearned MAC
+      ansible.builtin.command: >-
+        podman exec frr vtysh -c
+        "show bgp l2vpn evpn route rd {{ failed_vtep }}:10100 mac {{ test_mac }} json"
+      delegate_to: "{{ inventory_hostname }}"
+      register: evpn_multihoming_test_relearned_mac_route
+      changed_when: false
+      # Allow for the 180-second access-port startup hold-down.
+      retries: 45
+      delay: 5
+      until: esi in evpn_multihoming_test_relearned_mac_route.stdout
+
+  always:
+    - name: Remove the test MAC from the edge VLAN
+      ansible.builtin.command: bridge fdb del {{ test_mac }} dev trunk-bond1 master vlan 100
+      changed_when: false
+      failed_when: false
+
+    - name: Leave routing started on the restored appliance
+      ansible.builtin.systemd:
+        name: frr-container.service
+        state: started
