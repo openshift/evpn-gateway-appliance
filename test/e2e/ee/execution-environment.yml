@@ -16,6 +16,11 @@
 #   ansible-builder build --build-arg EE_BASE_IMAGE=registry.ci.openshift.org/openshift/centos:stream10
 version: 3
 
+# The galaxy step resolves the collections' dependencies from Galaxy; see Dockerfile.ci
+# for why it runs without the response cache.
+build_arg_defaults:
+  ANSIBLE_GALAXY_CLI_COLLECTION_OPTS: "--no-cache"
+
 images:
   base_image:
     name: quay.io/centos/centos:stream10

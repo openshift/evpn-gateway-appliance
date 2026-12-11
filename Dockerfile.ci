@@ -48,11 +48,14 @@ RUN case "$(uname -m)" in \
 # galaxy.yml's ranges; the install smoke in `make check-ansible` (ansible-galaxy install
 # --offline against these baked deps) fails if a pin no longer satisfies galaxy.yml.
 # Use a throwaway ANSIBLE_HOME so this root step doesn't leave a root-owned ~/.ansible
-# in the image HOME (a non-root runtime user couldn't write it). Clear the galaxy
-# response cache and delete the throwaway afterward so nothing is left behind.
+# in the image HOME (a non-root runtime user couldn't write it), and delete it afterward.
+# --no-cache: on a response-cache miss, ansible-galaxy stores an empty cache entry before
+# calling Galaxy, so when that call fails with a retryable error (such as a 502), the retry
+# fails with "Missing expected 'results' in ansible-galaxy cache" instead of fetching
+# again (ansible/ansible#86186).
 RUN ANSIBLE_HOME="$(mktemp -d)" && \
     export ANSIBLE_HOME && \
-    ansible-galaxy collection install -v --no-deps --clear-response-cache \
+    ansible-galaxy collection install -v --no-deps --no-cache \
         --collections-path /usr/share/ansible/collections \
         amazon.aws:11.5.0 \
         ansible.posix:2.2.2 \
