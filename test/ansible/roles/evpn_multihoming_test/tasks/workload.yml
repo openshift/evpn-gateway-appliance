@@ -20,11 +20,11 @@
     - mac.type | default('') == 'local'
     - mac.esi | default('') == esi
     - not (mac.isDuplicate | default(true) | bool)
-  loop: "{{ groups['onprem_appliances'] }}"
+  loop: "{{ groups['onprem'] }}"
 
 - name: Discover the appliance uplink used by the lab
   ansible.builtin.command:
-    argv: [ip, -j, route, get, "{{ hostvars['appliance-a'].tunnel.cloud_ip }}"]
+    argv: [ip, -j, route, get, "{{ hostvars[groups['cloud_infra'] | first].evpn_bgp_ip }}"]
   delegate_to: appliance-a
   register: appliance_uplink_route
   changed_when: false

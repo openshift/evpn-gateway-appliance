@@ -19,10 +19,10 @@
         item.tunnel_inside_cidrs | intersect(['169.254.0.0/30', '169.254.1.0/30', '169.254.2.0/30', '169.254.3.0/30',
         '169.254.4.0/30', '169.254.5.0/30', '169.254.169.252/30']) | length == 0
     fail_msg: >-
-      {{ item.customer_gateway_ip }}: set evpn_aws_infra_vpn_customer_gateway_ip to its static public IPv4 address,
-      bgp.onprem_asn (the customer gateway ASN) to a valid ASN other than the TGW's 64512 and AWS's reserved 7224,
+      {{ item.customer_gateway_ip }}: set evpn_aws_vpn_customer_gateway_ip to its static public IPv4 address,
+      evpn_bgp_asn (the customer gateway ASN) to a valid ASN other than the TGW's 64512 and AWS's reserved 7224,
       9059, 10124 and 17943, and
-      evpn_aws_infra_vpn_tunnel_inside_cidrs to two distinct, canonical, non-reserved /30s in 169.254.0.0/16.
+       evpn_aws_vpn_tunnels[].inside_cidr to two distinct, canonical, non-reserved /30s in 169.254.0.0/16.
   loop: "{{ _evpn_aws_infra_vpn_appliances }}"
   loop_control:
     label: "{{ item.customer_gateway_ip }}"
@@ -32,14 +32,14 @@
 - name: Require one appliance or a pair with distinct customer gateways, ASNs and inside networks
   ansible.builtin.assert:
     that:
-      - tunnel.network_cidr | default('10.44.44.0/24') | ansible.utils.ipv4('network/prefix') != '0.0.0.0/0'
       - _evpn_aws_infra_vpn_appliances | length <= 2
+      - _evpn_aws_infra_vpn_appliances | map(attribute='aws_bgp_asn') | unique | length == 1
       - _evpn_aws_infra_vpn_appliances | map(attribute='customer_gateway_asn') | unique | length == _evpn_aws_infra_vpn_appliances | length
       - _evpn_aws_infra_vpn_appliances | map(attribute='customer_gateway_ip') | unique | length == _evpn_aws_infra_vpn_appliances | length
       - _cidrs | unique | length == _cidrs | length
     fail_msg: >-
-      Define one appliance or a multihoming pair with distinct bgp.onprem_asn values, customer gateway IPs
-      and two tunnel inside networks per appliance, set in host variables. The IPsec tunnel.network_cidr must not be the default route.
+      Define one appliance or a multihoming pair with distinct evpn_bgp_asn values, customer gateway IPs
+      and two tunnel inside networks per appliance, set in host variables, and one shared evpn_aws_vpn_bgp_asn under onprem.
   vars:
     _cidrs: "{{ _evpn_aws_infra_vpn_appliances | map(attribute='tunnel_inside_cidrs') | flatten }}"
 
@@ -48,10 +48,10 @@
   block:
     - name: Find existing project VPN connections before provisioning
       amazon.aws.ec2_vpc_vpn_info:
-        region: "{{ evpn_aws_infra_aws_region }}"
+        region: "{{ evpn_aws_region }}"
         filters:
-          "tag:Project": "{{ evpn_aws_infra_project_name }}"
-          "tag:Name": "{{ evpn_aws_infra_project_name }}-vpn-*"
+          "tag:Project": "{{ evpn_aws_project_name }}"
+          "tag:Name": "{{ evpn_aws_project_name }}-vpn-*"
       register: _evpn_aws_infra_vpn_preflight_lookup
       # The module returns PSKs in tunnel options and customer_gateway_configuration.
       no_log: true
@@ -59,7 +59,7 @@
     - name: Report the hidden VPN preflight failure
       ansible.builtin.fail:
         msg: >-
-          The project VPN lookup failed in {{ evpn_aws_infra_aws_region }} ({{ ansible_failed_result.msg | default('') }});
+          The project VPN lookup failed in {{ evpn_aws_region }} ({{ ansible_failed_result.msg | default('') }});
           the rest of its output is hidden because it carries keys. Check the controller credentials, the region and
           ec2:DescribeVpnConnections, then rerun.
 

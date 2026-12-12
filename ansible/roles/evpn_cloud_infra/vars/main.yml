@@ -1,0 +1,2 @@
+---
+_evpn_cloud_infra_onprem_hosts: "{{ groups.get('onprem', []) }}"

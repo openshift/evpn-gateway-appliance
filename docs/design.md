@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-This project stretches on-prem VLANs into AWS workload VPCs with Layer 2
+This project evpn_stretches on-prem VLANs into AWS workload VPCs with Layer 2
 adjacency using BGP EVPN. The primary use case is virtualisation-to-cloud
 migration: VMs on VLAN 100 on-prem can communicate at L2 with endpoints
 in AWS as if they were on the same switch.
@@ -265,16 +265,15 @@ exist.
 
 ## 3. VLAN-to-VNI Mapping
 
-The customer defines stretches in a single YAML file (`group_vars/all.yml`).
+The customer defines evpn_stretches in a single YAML file (`group_vars/all.yml`).
 Everything else is auto-derived:
 
 ```yaml
-stretches:
+evpn_stretches:
   - vlan: 100
     name: production
     subnet: 10.42.1.0/24
     onprem_gateway: 10.42.1.1
-    cloud_gateway: 10.42.1.2
 ```
 
 | Customer Provides | Ansible Derives |
@@ -303,7 +302,7 @@ graph LR
 
 ```mermaid
 graph LR
-    VX["vxlan-vni<br/>nolearning<br/>local=private_ip, dstport=4789"] --> Bridge["br-vni-vni<br/>gateway: cloud_gateway"]
+    VX["vxlan-vni<br/>nolearning<br/>local=evpn_bgp_ip, dstport=4789"] --> Bridge["br-vni-vni<br/>gateway: evpn_test_workload_gateway_ips"]
 ```
 
 The `nolearning` flag on VXLAN interfaces means all MAC learning is
@@ -312,12 +311,11 @@ the same control-plane-driven model used by production EVPN fabrics.
 
 ## 4. Tunnel Underlay
 
-The `tunnel.type` variable gates all tunnel-specific tasks:
+The `evpn_transport_type` variable gates all tunnel-specific tasks:
 
 ```yaml
-tunnel:
-  type: wireguard        # or 'ipsec' or 'direct-connect'
-  mtu_mode: safe         # or 'unsafe'
+evpn_transport_type: wireguard        # or 'aws_vpn' or 'direct-connect'
+evpn_transport_mtu_mode: safe         # or 'unsafe'
 ```
 
 ### Supported Tunnel Types
@@ -325,12 +323,12 @@ tunnel:
 | Type | Cloud Side | On-Prem Side | MTU | Use Case |
 | --- | --- | --- | --- | --- |
 | `wireguard` | Infra VPC EC2 | Appliance (wg-quick) | ~1400 inner | Dev/test |
-| `ipsec` | AWS TGW (Site-to-Site VPN) | Appliance (Libreswan) | 1399 (AWS-imposed) | Customers without DX |
+| `aws_vpn` | AWS TGW (Site-to-Site VPN) | Appliance (Libreswan) | 1399 (AWS-imposed) | Customers without DX |
 | `direct-connect` | AWS DX Gateway → TGW | Customer's DX circuit | Up to 9001 (jumbo) | Production |
 
 **WireGuard** — terminates on the infra VPC router. Ansible generates
 keys, deploys configs, opens SG rules. Works behind NAT, zero cost.
-Gated: all WireGuard tasks skipped when `tunnel.type != 'wireguard'`.
+Gated: all WireGuard tasks skipped when `evpn_transport_type != 'wireguard'`.
 
 **IPSec** — AWS Site-to-Site VPN. Two endpoints:
 
@@ -518,7 +516,7 @@ no operators, no CRDs.
 ansible/
 ├── inventory/
 │   ├── hosts.yml              ← appliance + cloud router IPs
-│   └── group_vars/all.yml     ← stretches, tunnel, BGP config
+│   └── group_vars/all.yml     ← evpn_stretches, tunnel, BGP config
 ├── playbooks/
 │   ├── provision-aws.yml      ← create AWS infra from scratch
 │   ├── deploy.yml             ← configure EVPN (idempotent)
@@ -559,7 +557,6 @@ ansible-playbook playbooks/health-check.yml    # Validate (~1 min)
     name: database
     subnet: 10.42.4.0/24
     onprem_gateway: 10.42.4.1
-    cloud_gateway: 10.42.4.2
 ```
 
 ```bash
@@ -567,7 +564,7 @@ ansible-playbook playbooks/deploy.yml   # idempotent, only adds the new stretch
 ```
 
 FRR's `advertise-all-vni` auto-discovers the new VNI from the kernel.
-Existing stretches are untouched.
+Existing evpn_stretches are untouched.
 
 ### AAP Integration
 
@@ -622,7 +619,7 @@ The `evpn_health_check` role runs 16 automated checks across all 3 hosts:
 **Infra router:**
 
 - FRR container running
-- WireGuard interface up (if tunnel.type == wireguard)
+- WireGuard interface up (if evpn_transport_type == wireguard)
 - BGP session to workload is Established
 - BGP session to on-prem is Established
 - EVPN prefixes relayed from on-prem (pfxRcd > 0)
@@ -639,11 +636,11 @@ The `evpn_health_check` role runs 16 automated checks across all 3 hosts:
 **On-prem appliance:**
 
 - FRR container running
-- WireGuard interface up (if tunnel.type == wireguard)
+- WireGuard interface up (if evpn_transport_type == wireguard)
 - BGP session to infra is Established
 - Each VNI has ≥ 1 remote VTEP
 - Ping to cloud gateway succeeds per stretch
-- Simulated VMs can ping cloud gateways (if trunk_interface == simulate)
+- Simulated VMs can ping cloud gateways (if evpn_trunk_interface == simulate)
 - VLAN isolation: VM on VLAN 100 cannot reach VM on VLAN 200
 
 ## 9. Roadmap
@@ -653,7 +650,7 @@ The `evpn_health_check` role runs 16 automated checks across all 3 hosts:
 - Ansible collection (6 roles, 5 playbooks)
 - bootc appliance image (Containerfile, qcow2 build, AMI build script)
 - Multi-VLAN stretch (3 VLANs proven)
-- WireGuard dev/test tunnel (gated on `tunnel.type`)
+- WireGuard dev/test tunnel (gated on `evpn_transport_type`)
 - Automated health checks (16 checks)
 - Monitoring endpoints (frr-metrics + node_exporter)
 

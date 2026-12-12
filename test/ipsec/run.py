@@ -22,10 +22,12 @@ def main():
                    ANSIBLE_ROLES_PATH=str(root / "ansible/roles"))
         failed = 0
 
-        def check(name, args, want, success=False):
+        def check(name, args, want, success=False, forbidden=()):
             nonlocal failed
             result = subprocess.run(["ansible-playbook", *args], env=env, capture_output=True, text=True)
-            ok = (result.returncode == 0) == success and want in result.stdout + result.stderr
+            output = result.stdout + result.stderr
+            ok = ((result.returncode == 0) == success and want in output
+                  and not any(text in output for text in forbidden))
             print(("ok  " if ok else "FAIL") + " " + name)
             if not ok:
                 print((result.stdout + result.stderr)[-4000:])
@@ -35,37 +37,73 @@ def main():
               ["-i", str(root / "test/e2e/inventory/ipsec/hosts.yml"), str(root / "test/ipsec/render.yml")],
               "failed=0", success=True)
         inventory = yaml.safe_load((root / "ansible/extensions/molecule/deploy/validation/inventory-ipsec.yml").read_text())
-        inventory["all"]["vars"]["tunnel"]["network_cidr"] = "10.44.44.0/24"
-        appliances = inventory["all"]["children"]["onprem_appliances"]["hosts"]
-        local = appliances["appliance-valid"]["tunnel"]
-        peer = appliances["appliance-peer"]["tunnel"]
+        appliances = inventory["all"]["children"]["onprem"]["hosts"]
+        peer = appliances["appliance-peer"]
         inv = Path(tmp, "hosts.yml")
         for limit in ("relay-valid", "appliance-valid"):
-            for local_network, address, network, want in (
-                    ("10.44.44.1/32", "10.44.44.5", "10.44.44.5/32", "UNREACHABLE!"),
-                    ("10.44.44.0/30", "10.44.44.5", "10.44.44.4/30", "UNREACHABLE!"),
-                    ("10.44.44.1/32", "10.55.55.5", "10.55.55.5/32", "shared provisioning tunnel.network_cidr"),
-                    ("10.44.44.1/32", "10.44.44.5", "10.44.44.128/25", "inside its own network"),
-                    ("10.44.44.1/32", "10.44.44.5", "10.0.0.0/8", "inside the shared provisioning network"),
-                    (None, "10.44.44.5", None, "disjoint VTEP networks"),
-                    ("10.44.44.1/32", "10.44.44.5", "10.44.44.0/25", "disjoint VTEP networks"),
-                    ("10.44.44.0/25", "10.44.44.5", "10.44.44.5/32", "disjoint VTEP networks")):
-                peer["onprem_ip"] = address
-                for target, cidr in ((local, local_network), (peer, network)):
-                    if cidr is None:
-                        target.pop("network_cidr", None)
-                    else:
-                        target["network_cidr"] = cidr
+            for address, want in (("10.44.44.5", "UNREACHABLE!"),
+                                  ("10.55.55.5", "UNREACHABLE!"),
+                                  ("10.44.44.1", "distinct")):
+                peer["evpn_bgp_ip"] = address
                 inv.write_text(yaml.safe_dump(inventory))
-                check("shared VTEP validation under --limit " + limit + ": " + address + " in " + str(network),
+                check("per-appliance VTEP validation under --limit " + limit + ": " + address,
                       ["-i", str(inv), str(root / "ansible/playbooks/deploy.yml"), "--limit", limit], want)
-        inventory["all"]["vars"]["tunnel"]["network_cidr"] = "0.0.0.0/0"
+        # Inventory checks must not need endpoints, keys, workload discovery or target access.
+        fixture = root / "ansible/extensions/molecule/deploy/validation/inventory-ipsec.yml"
+        inventory = yaml.safe_load(fixture.read_text())
+        inventory["all"]["children"]["cloud_workload"]["hosts"] = {}
+        for appliance in inventory["all"]["children"]["onprem"]["hosts"].values():
+            appliance["evpn_aws_vpn_tunnels"] = [{"inside_cidr": tunnel["inside_cidr"]}
+                                               for tunnel in appliance["evpn_aws_vpn_tunnels"]]
         inv.write_text(yaml.safe_dump(inventory))
-        check("IPsec rejects a shared default route", ["-i", str(inv), str(root / "ansible/playbooks/deploy.yml"),
-              "--limit", "relay-valid"], "must not be the default route")
+        check("CIDR-only IPsec inventory validates without workload hosts",
+              ["-i", str(inv), str(root / "ansible/playbooks/validate_inputs.yml")],
+              "failed=0", success=True)
+        for group, count, want in (("cloud_infra", 0, "Define exactly one relay host in cloud_infra"),
+                                   ("cloud_infra", 2, "Define exactly one relay host in cloud_infra"),
+                                   ("onprem", 0, "Define on-prem peer addresses and ASNs in onprem")):
+            inventory = yaml.safe_load(fixture.read_text())
+            hosts = inventory["all"]["children"][group]["hosts"]
+            if count == 0:
+                hosts.clear()
+            else:
+                hosts["relay-second"] = dict(hosts["relay-valid"], evpn_bgp_ip="10.100.0.2")
+            inv.write_text(yaml.safe_dump(inventory))
+            for playbook in ("validate_inputs", "health-check"):
+                check(f"{playbook} rejects {count} hosts in {group}",
+                      ["-i", str(inv), str(root / f"ansible/playbooks/{playbook}.yml")], want,
+                      forbidden=("PLAY [Run health checks]", "UNREACHABLE!", "TEST_ONLY_EGA_IPSEC"))
+        complete = yaml.safe_load(fixture.read_text())["all"]["children"]["onprem"]["hosts"]["appliance-valid"]["evpn_aws_vpn_tunnels"]
+        for field, value, want in (
+                ("evpn_aws_vpn_customer_gateway_ip", "not-an-address", "Validate the IPsec customer gateway and tunnel count"),
+                ("evpn_aws_vpn_tunnels", [{"inside_cidr": "169.254.10.0/30"}], "Validate the IPsec customer gateway and tunnel count"),
+                ("evpn_aws_vpn_tunnels", [{"inside_cidr": "10.0.0.0/30"}, {"inside_cidr": "169.254.11.0/30"}],
+                 "distinct canonical link-local /30 inside networks"),
+                ("evpn_aws_vpn_tunnels", [dict(complete[0], inside_cidr={"invalid": "BAD_TEST_ONLY_PSK!"}), complete[1]],
+                 "distinct canonical link-local /30 inside networks"),
+                ("evpn_aws_vpn_tunnels", [{key: value for key, value in complete[0].items() if key != "inside_cidr"}, complete[1]],
+                 "distinct canonical link-local /30 inside networks"),
+                ("evpn_aws_vpn_tunnels", ["BAD_TEST_ONLY_PSK!", complete[1]],
+                 "distinct canonical link-local /30 inside networks"),
+                ("evpn_aws_vpn_tunnels", [dict(complete[0], outside_ip="not-an-address"), complete[1]],
+                 "valid, distinct tunnel IPv4 outside addresses"),
+                ("evpn_aws_vpn_tunnels", [dict(complete[0], outside_ip={"invalid": "BAD_TEST_ONLY_PSK!"}), complete[1]],
+                 "valid, distinct tunnel IPv4 outside addresses"),
+                ("evpn_aws_vpn_tunnels", [dict(complete[0], outside_ip=complete[1]["outside_ip"]), complete[1]],
+                 "valid, distinct tunnel IPv4 outside addresses"),
+                ("evpn_aws_vpn_tunnels", [dict(complete[0], secret_preshared_key="BAD_TEST_ONLY_PSK!"), complete[1]],
+                 "Validate each IPsec tunnel's key"),
+                ("evpn_aws_vpn_tunnels", [dict(complete[0], secret_preshared_key={"invalid": "BAD_TEST_ONLY_PSK!"}), complete[1]],
+                 "Validate each IPsec tunnel's key")):
+            inventory = yaml.safe_load(fixture.read_text())
+            inventory["all"]["children"]["onprem"]["hosts"]["appliance-valid"][field] = value
+            inv.write_text(yaml.safe_dump(inventory))
+            check("invalid IPsec input stops before any deployment: " + field,
+                  ["-i", str(inv), str(root / "ansible/playbooks/deploy.yml"), "--limit", "cloud_infra:onprem"], want,
+                  forbidden=("PLAY [Deploy ", "UNREACHABLE!", "TEST_ONLY_EGA_IPSEC", "BAD_TEST_ONLY_PSK"))
         # Namespace ping remains a real, failing check, and runs on the edge when present.
         inv.write_text(yaml.safe_dump({"all": {"vars": {"ansible_connection": "local"}, "children": {
-            "onprem_appliances": {"hosts": {"appliance-a": {}, "appliance-b": {}}},
+            "onprem": {"hosts": {"appliance-a": {}, "appliance-b": {}}},
             "edge_hosts": {"hosts": {"edge": {}}}}}}))
         Path(tmp, "ping").symlink_to(Path(__file__).resolve())
         # A separate stub rejects appliance-originated ping and checks the exact namespace command.
