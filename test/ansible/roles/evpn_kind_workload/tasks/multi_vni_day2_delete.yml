@@ -1,0 +1,43 @@
+# Day-2 CUDN teardown (CORENET-7513): remove the VLAN 400 stretch so the
+# withdrawal proof can assert its EVPN type-2 routes actually leave the
+# fabric. ORDER MATTERS: the CUDN's k8s.ovn.org/user-defined-network-protection
+# finalizer refuses to release the NetworkAttachmentDefinition while pods
+# still reference the network, so the DaemonSet (and its pods) must go first
+# or the CUDN deletion blocks forever.
+- name: "MVNI [k8s]: remove the day-2 workload DaemonSet"
+  kubernetes.core.k8s:
+    state: absent
+    api_version: apps/v1
+    kind: DaemonSet
+    namespace: database
+    name: ega-test-workload
+
+- name: "MVNI [k8s]: wait for the day-2 workload pods to terminate"
+  kubernetes.core.k8s_info:
+    kind: Pod
+    namespace: database
+    label_selectors:
+      - app=ega-test-workload
+  register: _mvni_day2_pods
+  until: _mvni_day2_pods.resources | length == 0
+  retries: 90
+  delay: 2
+  changed_when: false
+
+- name: "MVNI [k8s]: remove the day-2 CUDN"
+  kubernetes.core.k8s:
+    state: absent
+    api_version: k8s.ovn.org/v1
+    kind: ClusterUserDefinedNetwork
+    name: database
+
+- name: "MVNI [k8s]: wait for the day-2 CUDN to be gone"
+  kubernetes.core.k8s_info:
+    api_version: k8s.ovn.org/v1
+    kind: ClusterUserDefinedNetwork
+    name: database
+  register: _mvni_day2_cudn
+  until: _mvni_day2_cudn.resources | length == 0
+  retries: 90
+  delay: 2
+  changed_when: false

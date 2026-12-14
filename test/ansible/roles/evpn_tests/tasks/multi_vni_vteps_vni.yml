@@ -1,0 +1,30 @@
+# Remote-VTEP proof (CORENET-7513), run per stretch (mvni_stretch): every
+# kind node must be a remote VTEP for the VNI on the appliance. Stricter than
+# a "at least one remote VTEP" convergence check: a node missing from one
+# VNI means its pods are unreachable on that stretch even though BGP looks
+# healthy.
+- name: "MVNI [onprem]: read vni {{ 10000 + mvni_stretch.vlan }} remote VTEPs"
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - frr
+      - vtysh
+      - -c
+      - "show evpn vni {{ 10000 + mvni_stretch.vlan }} json"
+  register: _mvni_vteps_appliance
+  changed_when: false
+  become: true
+
+- name: "MVNI: every kind node is a remote VTEP for vni {{ 10000 + mvni_stretch.vlan }}"
+  vars:
+    _mvni_remote: "{{ _mvni_vteps_appliance.stdout | from_json | network.evpn_gateway_test.mvni_vtep_ips }}"
+  ansible.builtin.assert:
+    that:
+      - mvni_nodes | length > 0
+      - mvni_nodes | difference(_mvni_remote) | length == 0
+    fail_msg: >-
+      vni {{ 10000 + mvni_stretch.vlan }} on the appliance: missing remote VTEPs
+      {{ mvni_nodes | difference(_mvni_remote) }} (has {{ _mvni_remote }},
+      kind nodes {{ mvni_nodes }}). vtysh stdout:
+      {{ _mvni_vteps_appliance.stdout | default('<no output>', true) }}

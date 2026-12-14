@@ -92,6 +92,52 @@ direction. The earlier appliance plan proposed a shared ASN with direct iBGP or
 `allowas-in`. With unique ASNs, the relay preserves the original VTEP next hops and
 neither appliance needs a direct peer session or relaxed AS-path loop checks.
 
+## CORENET-7513: multi-VLAN CUDN stretches
+
+The `multi-vni` scenario proves one primary L2 EVPN CUDN per stretched VLAN on the
+kind lane, using the same topology, cluster and fabric as the `kind` scenario but its
+own inventory (the three sample stretches of `docs/design.md` §3, VLAN 100/200/300 →
+VNI 10100/10200/10300). Every VLAN carries one simulated on-prem host (`vm-<name>` at
+the subnet's `.10`) and one workload DaemonSet on its per-stretch namespace, so each
+kind node runs one pod per CUDN.
+
+The playbook sequence follows the kind scenario's shape: the deploy runs first and
+must succeed without any workload objects (the health check's workload-dependent
+checks stay off), the fixtures playbook then applies the three CUDNs with their
+shared route advertisements, and the strict `network.evpn_gateway.health_check`
+asserts the per-VNI remote VTEPs they produce. The CUDNs set no `routeTarget`
+because the API's single symmetric target cannot copy the appliance's import
+pair; frr-k8s then auto-derives `<router-ASN>:<VNI>`, and the proof asserts the
+exact live import/export sets per VNI from the deployed ASNs (never literals).
+Per-VNI MAC tables (FRR matches type-2 routes by the VNI label, not the route
+target) are the control-plane isolation proof, and each simulated host must
+reach every pod of its own UDN on every kind node (ICMP + HTTP with a hostname
+identity check: the pod answering `/hostname` must be the pod that was probed).
+This is exact per-node coverage, kept as an extra beyond the Jira scope. The
+routed cross-stretch probes the earlier version carried are deliberately
+dropped (the #61 review showed the appliance's gateway drops can hide an L2
+leak); the remaining data-plane isolation gap — traffic-level cross-stretch
+probes — is recorded in #63 and tracked as follow-up work together with on-link
+probes once inter-stretch routing is refused on the appliance.
+
+Day-2 adds VLAN 400 (`database`, VNI 10400) as a NEW EVPN CUDN, picked up by the
+existing route advertisements through the shared `evpn: enabled` label. The
+product side follows the documented day-2 workflow (`docs/design.md`): the
+simulated on-prem side is extended, the shipped `network.evpn_gateway.deploy`
+is re-run with the four-stretch list — re-running input validation and preflight
+over all four stretches, and it must succeed before the day-2 CUDN exists — and
+only then are the day-2 fixtures applied. The scenario then proves reachability
+and isolation over all four stretches, deletes the day-2 CUDN (DaemonSet and
+pods first: the CUDN's protection finalizer blocks on them), proves the
+withdrawal strictly — only from successful, parseable, shape-checked queries:
+the workload routers drop the VNI from a successful listing, the appliance
+drops the pods' MAC-table entries and their type-2 routes from the BGP EVPN
+RIB — and recreates it, re-proving the full four-VNI state. Run it with:
+
+```bash
+EGA_SCENARIOS=multi-vni test/e2e/run_remote.sh
+```
+
 ## Layout
 
 ```text
@@ -112,6 +158,7 @@ test/
       emulated/           e2e Ansible inventory + group_vars for the emulated fabric
       kind/               e2e Ansible inventory + group_vars for the kind scenario
       ipsec/              multihoming pair, shared multihoming/ group_vars plus IPsec host_vars
+      kind-multi-vni/     kind inventory variant carrying the three sample stretches
     scenarios/            *.env definitions: topology, inventory, ordered playbooks
     kind/                 kind scenario assets: cluster config, setup-cluster.sh, manifests
     ee/                   execution-environment definition + build.sh (make ee-image)
