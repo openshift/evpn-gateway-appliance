@@ -1,0 +1,33 @@
+# Control-plane per-VNI proof (CORENET-7513): route targets, every kind node
+# as a remote VTEP, and MAC-table isolation. Loops the active stretches
+# (mvni_stretch); mvni_expect_macs (default false) additionally requires
+# each UDN's own pod MACs in the VNI's MAC tables — set it after the
+# reachability probes, when the traffic's ARP has populated the tables.
+# The pass-local copy avoids persisting the flag as a host fact: the
+# four-stretch day-2 pass sets it true, and the recreated-state play's
+# first pass must not inherit it before the probes have run.
+- name: "MVNI: set the MAC-membership expectation for this pass"
+  ansible.builtin.set_fact:
+    _mvni_expect_macs: "{{ mvni_expect_macs | default(false) | bool }}"
+  run_once: true
+
+- name: "MVNI: prove each VNI's route-target policy"
+  ansible.builtin.include_tasks: multi_vni_policy_vni.yml
+  loop: "{{ mvni_stretches }}"
+  loop_control:
+    loop_var: mvni_stretch
+    label: "vni {{ 10000 + mvni_stretch.vlan }} ({{ mvni_stretch.name }})"
+
+- name: "MVNI: prove every kind node is a remote VTEP for each VNI"
+  ansible.builtin.include_tasks: multi_vni_vteps_vni.yml
+  loop: "{{ mvni_stretches }}"
+  loop_control:
+    loop_var: mvni_stretch
+    label: "vni {{ 10000 + mvni_stretch.vlan }} ({{ mvni_stretch.name }})"
+
+- name: "MVNI: prove MAC-table isolation per VNI"
+  ansible.builtin.include_tasks: multi_vni_macs_vni.yml
+  loop: "{{ mvni_stretches }}"
+  loop_control:
+    loop_var: mvni_stretch
+    label: "vni {{ 10000 + mvni_stretch.vlan }} ({{ mvni_stretch.name }})"

@@ -1,0 +1,36 @@
+# Parses one k8s_info result (_mvni_pod_query) of a stretch's workload pods
+# into the mvni_pods map: namespace -> [{name, ip, mac, node}]. The stretched
+# address and MAC come from the primary entry of the pod-networks annotation
+# (keyed "<namespace>/<CUDN>"; CUDN and namespace are both the stretch name);
+# spec.nodeName feeds the one-Ready-pod-per-node coverage check.
+- name: "MVNI: parse {{ _mvni_pod_query.item }} pod addresses"
+  ansible.builtin.set_fact:
+    _mvni_ns_pods: >-
+      {{ _mvni_pod_query.resources | network.evpn_gateway_test.mvni_pod_facts(_mvni_pod_query.item) }}
+  run_once: true
+
+- name: "MVNI: record {{ _mvni_pod_query.item }} pod facts"
+  ansible.builtin.set_fact:
+    mvni_pods: "{{ mvni_pods | default({}) | combine({_mvni_pod_query.item: _mvni_ns_pods}) }}"
+  run_once: true
+
+- name: "MVNI: {{ _mvni_pod_query.item }} has one usable pod per kind node"
+  vars:
+    _mvni_pod_nodes: "{{ _mvni_ns_pods | map(attribute='node') | list }}"
+  ansible.builtin.assert:
+    that:
+      - _mvni_ns_pods | length > 0
+      - _mvni_ns_pods | map(attribute='ip') | select('equalto', '') | list | length == 0
+      - _mvni_ns_pods | map(attribute='mac') | select('equalto', '') | list | length == 0
+      # Every kind node runs exactly one Ready pod of this stretch's UDN: a
+      # missing node means that node's VTEP is unproven, a doubled node means
+      # the DaemonSet did not spread as deployed.
+      - _mvni_pod_nodes | length == mvni_node_names | length
+      - _mvni_pod_nodes | unique | length == _mvni_pod_nodes | length
+      - _mvni_pod_nodes | difference(mvni_node_names) | length == 0
+      - mvni_node_names | difference(_mvni_pod_nodes) | length == 0
+    fail_msg: >-
+      {{ _mvni_pod_query.item }} pods do not cover the kind nodes exactly once:
+      pods {{ _mvni_ns_pods | to_json }}, expected one per node of
+      {{ mvni_node_names }}
+  run_once: true
