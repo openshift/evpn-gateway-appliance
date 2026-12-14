@@ -1,0 +1,18 @@
+---
+# Multi-VLAN CUDN fixtures (CORENET-7513): apply the three primary L2 EVPN
+# CUDNs with their shared route advertisements and one workload DaemonSet per
+# CUDN. Kubernetes-only: localhost with the kind kubeconfig the runner exports,
+# no appliance or inventory input needed.
+#
+# Runs AFTER network.evpn_gateway.deploy, like the kind scenario's own
+# fixtures (evpn_cudn_fixture): the production deploy must succeed without the
+# workload objects; the strict network.evpn_gateway.health_check that follows
+# asserts the per-VNI state they produce.
+- name: Prepare the multi-VLAN workload fixtures on the kind cluster
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Apply the multi-VLAN fixtures
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_kind_workload
+        tasks_from: multi_vni

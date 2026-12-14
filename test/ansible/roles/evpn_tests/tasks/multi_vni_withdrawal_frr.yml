@@ -1,0 +1,32 @@
+# One frr-k8s pod's day-2 withdrawal poll (run per pod; loop_var
+# mvni_frr_pod). After the CUDN deletion the workload routers tear the VNI
+# itself down, so the terminal state is the VNI ABSENT from a successful
+# full listing — proved only from an rc-0, parseable, shape-checked listing
+# (plugins/test/multi_vni.py), never from an error that merely mentions the
+# VNI. The backstop assert is what fails the play on a timed-out poll:
+# failed_when: false suppresses the retry-exhaustion failure (see the
+# parent file's header).
+- name: "MultiVNI [k8s]: poll {{ mvni_frr_pod }}'s VNI listing for vni 10400"
+  kubernetes.core.k8s_exec:
+    namespace: "{{ evpn_bgp_workload_namespace }}"
+    pod: "{{ mvni_frr_pod }}"
+    container: frr
+    command: vtysh -c "show evpn vni json"
+  register: _mvni_wd_frr_pod
+  until: _mvni_wd_frr_pod is network.evpn_gateway_test.mvni_vni_absent(10400)
+  retries: 36
+  delay: 5
+  changed_when: false
+  failed_when: false
+  delegate_to: localhost
+  run_once: true
+
+- name: "MultiVNI [k8s]: {{ mvni_frr_pod }} no longer has vni 10400"
+  ansible.builtin.assert:
+    that: _mvni_wd_frr_pod is network.evpn_gateway_test.mvni_vni_absent(10400)
+    quiet: true
+    fail_msg: >-
+      timed out waiting for vni 10400 to disappear from {{ mvni_frr_pod }}'s
+      VNI listing; last query rc {{ _mvni_wd_frr_pod.rc | default('<none>') }},
+      stdout {{ _mvni_wd_frr_pod.stdout | default('<no output>', true) | truncate(600, true) }},
+      stderr {{ _mvni_wd_frr_pod.stderr | default('<none>', true) | truncate(300, true) }}

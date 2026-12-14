@@ -1,0 +1,39 @@
+---
+# Multi-VLAN stretch proof (CORENET-7513), run after network.evpn_gateway.deploy
+# for the three-stretch state: per-VNI route-target policy, every kind node as
+# a remote VTEP for every VNI, same-VLAN reachability (ICMP + HTTP through the
+# appliance), and per-VNI MAC-table isolation. The deploy's own health check
+# already proves BGP convergence and deployment state; this proves the
+# per-VLAN contracts the CORENET-7513 work is about. After the data-plane
+# probes, the control-plane proof is re-run with the MAC-membership
+# expectation on (the probes' ARP populates the tables).
+#
+# Routed cross-stretch probes are deliberately NOT here: the simulated hosts
+# would send foreign-subnet traffic via the appliance's own routing, which
+# says nothing about EVPN isolation. On-link isolation probes are follow-up
+# work tracked in the PR discussion.
+- name: Prove the multi-VLAN CUDN stretches
+  hosts: onprem
+  gather_facts: false
+  tasks:
+    - name: Gather the proof facts
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_tests
+        tasks_from: multi_vni_facts
+
+    - name: "Assert the per-VNI control plane (route targets, remote VTEPs, MAC isolation)"
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_tests
+        tasks_from: multi_vni_control_plane
+
+    - name: "Assert every simulated host reaches every pod of its own UDN"
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_tests
+        tasks_from: multi_vni_reaches
+
+    - name: Re-run the control plane expecting the traffic's MACs to be learned
+      vars:
+        mvni_expect_macs: true
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_tests
+        tasks_from: multi_vni_control_plane

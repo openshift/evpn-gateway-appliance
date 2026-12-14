@@ -1,0 +1,131 @@
+# Multi-VLAN proof facts (CORENET-7513). Runs on onprem with
+# Kubernetes reads delegated to localhost (the EE carries the kind kubeconfig).
+# Sets:
+#   mvni_stretches      active stretch dicts (inventory group or play override)
+#   mvni_nodes          kind node InternalIPs
+#   mvni_frr_pods       frr-k8s pod names
+#   mvni_asn            {workload, onprem} read from the deployed config
+#   mvni_pods           namespace -> [{name, ip, mac}] of workload pods
+#   mvni_vm_macs        namespace -> MAC of the simulated on-prem host
+# Precondition: the workload DaemonSets are Ready (checked by the fixtures /
+# day-2 apply steps).
+- name: "MultiVNI [k8s]: read the kind nodes"
+  kubernetes.core.k8s_info:
+    kind: Node
+  register: _mvni_nodes
+  delegate_to: localhost
+  run_once: true
+
+- name: "MultiVNI [k8s]: read the frr-k8s pods"
+  kubernetes.core.k8s_info:
+    kind: Pod
+    namespace: "{{ evpn_bgp_workload_namespace }}"
+    label_selectors:
+      - "{{ evpn_bgp_workload_label }}"
+  register: _mvni_frr_pods
+  delegate_to: localhost
+  run_once: true
+
+- name: "MultiVNI [k8s]: read the frr-k8s router ASN"
+  kubernetes.core.k8s_info:
+    api_version: frrk8s.metallb.io/v1beta1
+    kind: FRRConfiguration
+    namespace: "{{ evpn_bgp_workload_namespace }}"
+    name: ega-relay-peer
+  register: _mvni_frr_config
+  delegate_to: localhost
+  run_once: true
+
+- name: "MultiVNI [k8s]: the cluster side is discoverable"
+  vars:
+    _mvni_frr_nodes: "{{ _mvni_frr_pods.resources | map(attribute='spec.nodeName') | list }}"
+    _mvni_node_names: "{{ _mvni_nodes.resources | map(attribute='metadata.name') | list }}"
+  ansible.builtin.assert:
+    that:
+      - _mvni_nodes.resources | length > 0
+      - _mvni_frr_pods.resources | length > 0
+      # One frr-k8s DaemonSet pod per kind node: the every-node VTEP and
+      # MAC-table proofs below are only meaningful if the pod set actually
+      # covers the cluster's nodes.
+      - _mvni_frr_nodes | unique | length == _mvni_frr_pods.resources | length
+      - _mvni_frr_nodes | difference(_mvni_node_names) | length == 0
+      - _mvni_node_names | difference(_mvni_frr_nodes) | length == 0
+    fail_msg: >-
+      kind nodes ({{ _mvni_node_names }}) and frr-k8s pods
+      ({{ _mvni_frr_pods.resources | map(attribute='metadata.name') | list }}
+      on nodes {{ _mvni_frr_nodes }}) do not cover each other one-to-one
+  delegate_to: localhost
+  run_once: true
+
+# ASNs come from the deployed configuration, never literal values: the
+# workload ASN is what frr-k8s actually speaks (and what the CUDN-derived
+# route targets use); the on-prem ASN is the inventory's evpn_bgp_asn.
+- name: "MultiVNI: record the deployed ASNs"
+  ansible.builtin.set_fact:
+    mvni_stretches: "{{ evpn_stretches }}"
+    mvni_nodes: >-
+      {{ _mvni_nodes.resources
+         | map(attribute='status.addresses') | flatten
+         | selectattr('type', '==', 'InternalIP')
+         | map(attribute='address') | select('search', '^[0-9.]+$') | list }}
+    mvni_node_names: "{{ _mvni_nodes.resources | map(attribute='metadata.name') | list }}"
+    mvni_frr_pods: "{{ _mvni_frr_pods.resources | map(attribute='metadata.name') | list }}"
+    mvni_asn:
+      workload: "{{ _mvni_frr_config.resources[0].spec.bgp.routers[0].asn | int }}"
+      onprem: "{{ evpn_bgp_asn | int }}"
+  run_once: true
+
+- name: "MultiVNI: assert ASNs"
+  ansible.builtin.assert:
+    that:
+      - mvni_asn.workload is defined
+      - mvni_asn.workload | int > 0
+      - mvni_asn.onprem | int > 0
+    fail_msg: >-
+      could not read the deployed ASNs: FRRConfiguration returns
+      {{ _mvni_frr_config.resources | default([]) | length }} resource(s),
+      routers[0].asn is {{ _mvni_frr_config.resources[0].spec.bgp.routers[0].asn | default('<missing>') }}
+      and inventory bgp.onprem_asn is {{ bgp.onprem_asn | default('<missing>') }}
+
+# One workload pod per CUDN namespace. The stretched address and MAC live in
+# the k8s.ovn.org/pod-networks annotation, keyed "<namespace>/<CUDN>"; here
+# CUDN and namespace share the stretch name.
+- name: "MultiVNI [k8s]: read the workload pods of every stretch"
+  kubernetes.core.k8s_info:
+    kind: Pod
+    namespace: "{{ item }}"
+    label_selectors:
+      - app=ega-test-workload
+  register: _mvni_pods_raw
+  loop: "{{ mvni_stretches | map(attribute='name') | list }}"
+  loop_control:
+    label: "{{ item }}"
+  delegate_to: localhost
+  run_once: true
+
+- name: "MultiVNI: parse the pods' stretched addresses and MACs"
+  ansible.builtin.include_tasks: multi_vni_parse_pods.yml
+  loop: "{{ _mvni_pods_raw.results }}"
+  loop_control:
+    loop_var: _mvni_pod_query
+    label: "{{ _mvni_pod_query.item }}"
+
+# MACs of the simulated on-prem hosts: MAC-table isolation must account for
+# them too (a foreign VM MAC learned on a wrong VNI is as real a leak as a
+# pod MAC).
+- name: "MultiVNI [onprem]: read the simulated hosts' MACs"
+  ansible.builtin.command:
+    argv: [ip, netns, exec, "vm-{{ item.name }}", cat, /sys/class/net/eth0/address]
+  register: _mvni_vm_macs
+  loop: "{{ mvni_stretches }}"
+  loop_control:
+    label: "vm-{{ item.name }}"
+  changed_when: false
+  become: true
+
+- name: "MultiVNI: record the simulated hosts' MACs"
+  ansible.builtin.set_fact:
+    mvni_vm_macs: >-
+      {{ dict(_mvni_vm_macs.results | map(attribute='item.name') | list
+              | zip(_mvni_vm_macs.results | map(attribute='stdout') | list)) }}
+  run_once: true

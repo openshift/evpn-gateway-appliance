@@ -1,0 +1,98 @@
+# MAC-table isolation proof (CORENET-7513), run per stretch (mvni_stretch).
+# FRR matches EVPN type-2/3 routes to a local VNI by the VNI LABEL, not the
+# route target, so the per-VNI MAC tables are the real isolation proof: a
+# foreign MAC here is a genuine leak, not a mislabeled route target. Checks
+# the appliance and every frr-k8s pod.
+#
+# Review note: this proves control-plane isolation. Routed cross-stretch
+# probes from the simulated hosts would exercise the appliance's routing, not
+# EVPN isolation (the appliance holds every stretch SVI); on-link isolation
+# probes are tracked as follow-up work once inter-stretch routing is refused
+# (see the PR discussion and the isolation-probes follow-up).
+#
+# _mvni_expect_macs (set by multi_vni_control_plane.yml): additionally
+# require each own pod MAC in the table (run after the reachability probes).
+# Private to each control_plane pass so a true from an earlier pass cannot
+# leak into a later one's first read.
+- name: "MultiVNI: list the MACs of vni {{ 10000 + mvni_stretch.vlan }}"
+  vars:
+    _own_pods: "{{ mvni_pods[mvni_stretch.name] | default([]) }}"
+    _foreign_pods: >-
+      {{ mvni_stretches | rejectattr('name', 'equalto', mvni_stretch.name)
+         | map(attribute='name') | map('extract', mvni_pods) | flatten
+         | map(attribute='mac') | map('lower') | select('!=', '') | list }}
+    _foreign_vms: >-
+      {{ mvni_stretches | rejectattr('name', 'equalto', mvni_stretch.name)
+         | map(attribute='name') | map('extract', mvni_vm_macs)
+         | map('lower') | list }}
+    _foreign: "{{ _foreign_pods + _foreign_vms }}"
+    _own: "{{ _own_pods | map(attribute='mac') | map('lower') | select('!=', '') | list }}"
+  ansible.builtin.set_fact:
+    _mvni_mac_context:
+      own: "{{ _own }}"
+      foreign: "{{ _foreign }}"
+  run_once: true
+
+- name: "MultiVNI [onprem]: read the appliance MAC table of vni {{ 10000 + mvni_stretch.vlan }}"
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - frr
+      - vtysh
+      - -c
+      - "show evpn mac vni {{ 10000 + mvni_stretch.vlan }} json"
+  register: _mvni_macs_appliance
+  changed_when: false
+  become: true
+
+- name: "MultiVNI [k8s]: read every frr-k8s pod's MAC table of vni {{ 10000 + mvni_stretch.vlan }}"
+  # The frr container has no shell; k8s_exec passes the command through
+  # shlex.split, so the quoted vtysh argument reaches it intact.
+  kubernetes.core.k8s_exec:
+    namespace: "{{ evpn_bgp_workload_namespace }}"
+    pod: "{{ pod }}"
+    container: frr
+    command: vtysh -c "show evpn mac vni {{ 10000 + mvni_stretch.vlan }} json"
+  register: _mvni_macs_frr
+  loop: "{{ mvni_frr_pods }}"
+  loop_control:
+    label: "{{ pod }}"
+    loop_var: pod
+  delegate_to: localhost
+  run_once: true
+
+# A failed query or unparseable output fails the play (from_json/positively
+# asserted below), so absence can only be proven by an observed, parseable
+# table — never by an error output that merely looks like one.
+- name: "MultiVNI: the appliance's vni {{ 10000 + mvni_stretch.vlan }} MAC table contains only {{ mvni_stretch.name }} MACs"
+  vars:
+    _mvni_table: "{{ _mvni_macs_appliance.stdout | from_json | network.evpn_gateway_test.mvni_mac_keys }}"
+  ansible.builtin.assert:
+    that:
+      - _mvni_table | intersect(_mvni_mac_context.foreign) | length == 0
+      - _mvni_expect_macs | ternary(_mvni_table | intersect(_mvni_mac_context.own) | length == _mvni_mac_context.own | length, true)
+    fail_msg: >-
+      appliance vni {{ 10000 + mvni_stretch.vlan }}: MAC table {{ _mvni_table }};
+      foreign MACs found {{ _mvni_table | intersect(_mvni_mac_context.foreign) }},
+      missing own {{ _mvni_mac_context.own | difference(_mvni_table) }}.
+      vtysh stdout: {{ _mvni_macs_appliance.stdout | default('<no output>', true) }}
+
+- name: "MultiVNI: every frr-k8s vni {{ 10000 + mvni_stretch.vlan }} MAC table contains only {{ mvni_stretch.name }} MACs"
+  vars:
+    _mvni_table: "{{ entry.stdout | from_json | network.evpn_gateway_test.mvni_mac_keys }}"
+  ansible.builtin.assert:
+    that:
+      - _mvni_table | intersect(_mvni_mac_context.foreign) | length == 0
+      - _mvni_expect_macs | ternary(_mvni_table | intersect(_mvni_mac_context.own) | length == _mvni_mac_context.own | length, true)
+    fail_msg: >-
+      frr-k8s pod {{ entry.pod }} vni {{ 10000 + mvni_stretch.vlan }}: MAC table
+      {{ _mvni_table }}; foreign MACs found
+      {{ _mvni_table | intersect(_mvni_mac_context.foreign) }}, missing own
+      {{ _mvni_mac_context.own | difference(_mvni_table) }}.
+      vtysh stdout: {{ entry.stdout | default('<no output>', true) }}
+  loop: "{{ _mvni_macs_frr.results }}"
+  loop_control:
+    label: "{{ entry.pod }}"
+    loop_var: entry
+  run_once: true

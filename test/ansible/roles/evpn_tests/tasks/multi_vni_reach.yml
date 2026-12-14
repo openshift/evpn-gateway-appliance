@@ -1,0 +1,92 @@
+# Same-VLAN reachability proof (CORENET-7513), run per stretch
+# (mvni_stretch = stretch): the simulated on-prem host (vm-<name>) pings and HTTP-gets every
+# workload pod of ITS OWN UDN, on every kind node. The pod address is the
+# stretched (primary) address from the pod-networks annotation, so this
+# exercises the full customer path VM -> VLAN -> appliance -> EVPN -> pod.
+- name: "MultiVNI [onprem]: read vm-{{ mvni_stretch.name }}'s address"
+  ansible.builtin.command:
+    argv:
+      - ip
+      - netns
+      - exec
+      - "vm-{{ mvni_stretch.name }}"
+      - ip
+      - -4
+      - -o
+      - addr
+      - show
+      - dev
+      - eth0
+  register: _mvni_vm_addr
+  changed_when: false
+  become: true
+
+- name: "MultiVNI: vm-{{ mvni_stretch.name }} sits at the stretch's .10 address"
+  vars:
+    _mvni_want: "{{ mvni_stretch.subnet | ansible.utils.ipaddr('network') | ansible.utils.ipmath(10) }}"
+  ansible.builtin.assert:
+    that: "_mvni_want ~ '/' in _mvni_vm_addr.stdout"
+    fail_msg: >-
+      vm-{{ mvni_stretch.name }} has {{ _mvni_vm_addr.stdout | default('<no address>', true) }},
+      want {{ _mvni_want }}
+
+- name: "MultiVNI [onprem]: vm-{{ mvni_stretch.name }} pings every pod of its UDN"
+  ansible.builtin.command:
+    argv:
+      - ip
+      - netns
+      - exec
+      - "vm-{{ mvni_stretch.name }}"
+      - ping
+      - -c
+      - "2"
+      - -W
+      - "3"
+      - "{{ _p.ip }}"
+  register: _mvni_pod_ping
+  until: _mvni_pod_ping.rc == 0
+  retries: 12
+  delay: 5
+  changed_when: false
+  become: true
+  loop: "{{ mvni_pods[mvni_stretch.name] }}"
+  loop_control:
+    loop_var: _p
+    label: "{{ _p.name }} ({{ _p.ip }})"
+
+- name: "MultiVNI [onprem]: vm-{{ mvni_stretch.name }} HTTP-gets every pod of its UDN"
+  ansible.builtin.command:
+    argv:
+      - ip
+      - netns
+      - exec
+      - "vm-{{ mvni_stretch.name }}"
+      - curl
+      - -sf
+      - --max-time
+      - "5"
+      - "http://{{ _p.ip }}:8080/hostname"
+  register: _mvni_pod_http
+  until: _mvni_pod_http.rc == 0
+  retries: 12
+  delay: 5
+  changed_when: false
+  become: true
+  loop: "{{ mvni_pods[mvni_stretch.name] }}"
+  loop_control:
+    loop_var: _p
+    label: "{{ _p.name }} ({{ _p.ip }})"
+
+- name: "MultiVNI: vm-{{ mvni_stretch.name }} got the hostname response of every pod of its UDN"
+  # Identity check: a DaemonSet pod's hostname is its pod name, so the pod
+  # that answered must be exactly the pod we probed — a foreign pod answering
+  # (cross-VNI leak) fails here even though the HTTP call succeeded.
+  ansible.builtin.assert:
+    that: h.stdout | trim == h._p.name
+    fail_msg: >-
+      unexpected hostname response from {{ h._p.name }}
+      ({{ h._p.ip }}): {{ h.stdout | default('<empty>', true) }}
+  loop: "{{ _mvni_pod_http.results }}"
+  loop_control:
+    loop_var: h
+    label: "{{ h._p.name }}"

@@ -1,0 +1,119 @@
+# Day-2 withdrawal proof (CORENET-7513): after the VLAN 400 CUDN is deleted,
+# the database pods' EVPN state must be gone everywhere — on the workload
+# routers (the VNI itself is torn down) and on the appliance (which keeps the
+# VNI configured but must lose the pods' MAC-table entries and the type-2
+# routes in its BGP EVPN RIB). Each poll is a strict fail-closed test
+# (plugins/test/multi_vni.py): only an explicit rc-0, parseable, shape-checked
+# query result can prove an absence; anything else keeps the poll going.
+#
+# Every poll pairs `until` with `failed_when: false` (so a transient exec
+# failure keeps polling) and an explicit backstop assert on the final
+# registered state: failed_when: false also suppresses the retry-exhaustion
+# failure, so without the backstop a timed-out poll would pass silently
+# (verified live: execution continues after exhausted retries).
+- name: "MultiVNI: the deleted day-2 pods' MACs still on record"
+  ansible.builtin.set_fact:
+    _mvni_db_macs: "{{ mvni_pods['database'] | default([])
+                       | map(attribute='mac') | map('lower') | list }}"
+  run_once: true
+
+- name: "MultiVNI: the MAC record is not empty"
+  ansible.builtin.assert:
+    that: _mvni_db_macs | length > 0
+    fail_msg: >-
+      no cached database pod MACs; run multi_vni_facts.yml before the
+      day-2 deletion
+  run_once: true
+
+- name: "MultiVNI [onprem]: the appliance's vni 10400 MAC table drops the day-2 pods"
+  block:
+    - name: "MultiVNI [onprem]: poll the appliance's vni 10400 MAC table"
+      ansible.builtin.command:
+        argv:
+          - podman
+          - exec
+          - frr
+          - vtysh
+          - -c
+          - show evpn mac vni 10400 json
+      register: _mvni_wd_appliance
+      until: _mvni_wd_appliance is network.evpn_gateway_test.mvni_table_dropped(_mvni_db_macs)
+      retries: 36
+      delay: 5
+      changed_when: false
+      failed_when: false
+      become: true
+
+    - name: "MultiVNI [onprem]: the appliance's vni 10400 MAC table dropped them"
+      ansible.builtin.assert:
+        that: _mvni_wd_appliance is network.evpn_gateway_test.mvni_table_dropped(_mvni_db_macs)
+        quiet: true
+        fail_msg: >-
+          timed out waiting for the appliance's vni 10400 MAC table to drop
+          {{ _mvni_db_macs }}; last query rc
+          {{ _mvni_wd_appliance.rc | default('<none>') }}, stdout
+          {{ _mvni_wd_appliance.stdout | default('<no output>', true) }},
+          stderr {{ _mvni_wd_appliance.stderr | default('<none>', true) }}
+  rescue:
+    - name: "MultiVNI: report the appliance withdrawal failure"
+      ansible.builtin.fail:
+        msg: >-
+          the appliance's vni 10400 MAC table still holds day-2 pod MACs or
+          its state could not be proven: last query rc
+          {{ _mvni_wd_appliance.rc | default('<none>') }}, stdout
+          {{ _mvni_wd_appliance.stdout | default('<no output>', true) }},
+          stderr {{ _mvni_wd_appliance.stderr | default('<none>', true) }}
+
+- name: "MultiVNI [onprem]: the appliance's EVPN RIB drops the day-2 type-2 routes"
+  block:
+    - name: "MultiVNI [onprem]: poll the appliance's BGP EVPN RIB"
+      ansible.builtin.command:
+        argv:
+          - podman
+          - exec
+          - frr
+          - vtysh
+          - -c
+          - show bgp l2vpn evpn json
+      register: _mvni_wd_rib
+      until: _mvni_wd_rib is network.evpn_gateway_test.mvni_rib_dropped(_mvni_db_macs)
+      retries: 36
+      delay: 5
+      changed_when: false
+      failed_when: false
+      become: true
+
+    - name: "MultiVNI [onprem]: the appliance's EVPN RIB dropped them"
+      ansible.builtin.assert:
+        that: _mvni_wd_rib is network.evpn_gateway_test.mvni_rib_dropped(_mvni_db_macs)
+        quiet: true
+        fail_msg: >-
+          timed out waiting for the appliance's EVPN RIB to drop the day-2
+          pods' type-2 routes ({{ _mvni_db_macs }}); last query rc
+          {{ _mvni_wd_rib.rc | default('<none>') }}, stdout head
+          {{ _mvni_wd_rib.stdout | default('<no output>', true) | truncate(600, true) }}
+  rescue:
+    - name: "MultiVNI: report the RIB withdrawal failure"
+      ansible.builtin.fail:
+        msg: >-
+          the appliance's BGP EVPN RIB still carries type-2 routes for the
+          day-2 pods or its state could not be proven: last query rc
+          {{ _mvni_wd_rib.rc | default('<none>') }}, stdout head
+          {{ _mvni_wd_rib.stdout | default('<no output>', true) | truncate(600, true) }}
+
+- name: "MultiVNI [k8s]: every frr-k8s pod tears the day-2 VNI down"
+  block:
+    - name: "MultiVNI [k8s]: poll every frr-k8s pod's VNI listing"
+      ansible.builtin.include_tasks: multi_vni_withdrawal_frr.yml
+      loop: "{{ mvni_frr_pods }}"
+      loop_control:
+        loop_var: mvni_frr_pod
+        label: "{{ mvni_frr_pod }}"
+  rescue:
+    - name: "MultiVNI: report the frr-k8s withdrawal failure"
+      ansible.builtin.fail:
+        msg: >-
+          vni 10400 still present (or unprovable) on frr-k8s pod
+          {{ mvni_frr_pod | default('<unknown>') }}: last query rc
+          {{ _mvni_wd_frr_pod.rc | default('<none>') }}, stdout
+          {{ _mvni_wd_frr_pod.stdout | default('<no output>', true) | truncate(600, true) }}
