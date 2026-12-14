@@ -12,6 +12,12 @@
   loop_control:
     label: "{{ item.kind }}"
 
+- name: Require distinct infra and workload VPC CIDRs
+  ansible.builtin.assert:
+    that:
+      - evpn_aws_infra_infra_vpc_cidr != evpn_aws_infra_workload_vpc_cidr
+    fail_msg: Set evpn_aws_infra_infra_vpc_cidr and evpn_aws_infra_workload_vpc_cidr to different ranges.
+
 - name: Derive the /24 subnet ranges
   ansible.builtin.set_fact:
     _evpn_aws_infra_infra_subnet_cidr: "{{ evpn_aws_infra_infra_vpc_cidr | ansible.utils.ipsubnet(24, 1) }}"
@@ -185,6 +191,19 @@
   loop_control:
     label: "{{ item.item.0.item.kind }} ({{ item.item.1 }})"
   when: item is not skipped
+
+- name: Reject existing subnets with IPv6 configured
+  ansible.builtin.assert:
+    that:
+      - item.subnets[0].ipv6_cidr_block_association_set | default([]) | length == 0
+      - not (item.subnets[0].assign_ipv6_address_on_creation | default(false))
+    fail_msg: "Existing {{ item.item.0.item.kind }} subnet has IPv6 configured. This role only reconciles IPv4 subnets."
+  loop: "{{ _evpn_aws_infra_subnet_lookup.results }}"
+  loop_control:
+    label: "{{ item.item.0.item.kind }} ({{ item.item.1 }})"
+  when:
+    - item is not skipped
+    - item.subnets | length > 0
 
 - name: Reconcile Infra VPC
   amazon.aws.ec2_vpc_net:
