@@ -63,6 +63,8 @@
   loop: "{{ stretches }}"
   loop_control:
     label: "VNI {{ 10000 + item.vlan }} ({{ item.name }})"
+  # Strict mode only (evpn_health_check_workload): the remote VTEPs need the workload side's route advertisements.
+  when: evpn_health_check_workload | default(false) | bool
 
 - name: Record the loss and RTT baseline to the workload VTEP
   ansible.builtin.include_tasks: health_check_baseline.yml

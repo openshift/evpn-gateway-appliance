@@ -54,3 +54,5 @@ monitoring:
 # to read the MTU from, so it declares one within both budgets.
 evpn_preflight_accept_internet_mode_limits: true
 evpn_preflight_workload_mtu: 1300
+# The workload side exists at deploy time, so the strict standalone health check asserts its routes.
+evpn_health_check_workload: true

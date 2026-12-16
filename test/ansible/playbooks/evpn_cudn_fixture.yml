@@ -1,0 +1,14 @@
+---
+# Kind fixture: the primary CUDN and route advertisements, applied after the deploy (which must succeed without them).
+
+- name: Apply the EVPN CUDN and route advertisements
+  # The role's tasks delegate to localhost; there is no remote delegation.
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Apply the primary CUDN and its route advertisements
+      ansible.builtin.import_role:
+        name: network.evpn_gateway_test.evpn_kind_workload
+        tasks_from: cudn

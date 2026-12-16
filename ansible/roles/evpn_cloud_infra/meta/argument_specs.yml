@@ -112,4 +112,9 @@ argument_specs:
       - Checks FRR, BGP sessions, received EVPN prefixes, WireGuard when selected, and the absence of VXLAN interfaces.
       - Uses the cloud_workload inventory peers, or discovers frr-k8s peers on the controller when that group is empty.
       - Requires the same complete role inputs as main, even where the checks consume only a subset.
-    options: *role_options
+    options:
+      <<: *role_options
+      evpn_health_check_workload:
+        type: bool
+        default: false
+        description: Run the workload-object-dependent checks (workload BGP sessions and EVPN prefixes).
