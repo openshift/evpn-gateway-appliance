@@ -190,3 +190,7 @@ argument_specs:
       evpn_onprem_appliance_vpn_telemetry:
         type: bool
         description: Check AWS VgwTelemetry on the controller; defaults to true for ipsec, false for other transports. Disable only in emulation.
+      evpn_health_check_workload:
+        type: bool
+        default: false
+        description: Run the workload-object-dependent checks (per-VNI remote VTEPs).

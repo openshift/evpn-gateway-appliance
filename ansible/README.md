@@ -168,6 +168,11 @@ peers' `private_ip` values from `cloud_workload`, or discover frr-k8s pods
 using the controller's kubeconfig when that group is empty, including in
 appliance-only runs. Workload hosts are not contacted over SSH.
 
+Deploy always runs these checks fabric-only (`evpn_health_check_workload: false`);
+the standalone playbook honors an inventory-set `evpn_health_check_workload`
+(default false): set it true to also assert the workload BGP sessions, EVPN
+prefixes and per-VNI remote VTEPs.
+
 Each role's `health_check` entry point shares its complete `main` argument
 spec. Reuse the deployment inventory and variables, including inputs the
 health checks do not themselves consume; there is no reduced health-only

@@ -1,0 +1,44 @@
+# Day-2 fixture apply (CORENET-7513): VLAN 400 (`database`) as a NEW EVPN CUDN
+# — the documented contract does not allow enabling EVPN on an existing CUDN.
+# The existing RouteAdvertisements (ega-multi-vni-ra) picks it up through the
+# shared evpn: enabled label; the VTEP stays Unmanaged. Kubernetes-only: the
+# playbook runs this on localhost with the kind kubeconfig. The appliance side
+# was extended beforehand by re-running the shipped deploy with the four-stretch
+# list (the documented day-2 workflow), which must succeed before this CUDN
+# exists; the per-VNI assertions over all four VNIs live in the day-2 playbook's
+# proof plays.
+- name: "MVNI [k8s]: apply the day-2 VLAN 400 fixtures"
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ role_path }}/files/multi-vni-day2.yml"
+
+- name: "MVNI [k8s]: the day-2 CUDN is NetworkCreated"
+  kubernetes.core.k8s_info:
+    api_version: k8s.ovn.org/v1
+    kind: ClusterUserDefinedNetwork
+    name: database
+  register: _mvni_day2_cudn
+  until: >-
+    _mvni_day2_cudn.resources | length > 0
+    and (_mvni_day2_cudn.resources[0].status.conditions | default([])
+      | selectattr('type', '==', 'NetworkCreated')
+      | map(attribute='status') | first | default('')) == 'True'
+  retries: 90
+  delay: 2
+  changed_when: false
+
+- name: "MVNI [k8s]: read the day-2 DaemonSet"
+  kubernetes.core.k8s_info:
+    api_version: apps/v1
+    kind: DaemonSet
+    namespace: database
+    name: ega-test-workload
+  register: _mvni_day2_ds
+  until: >-
+    _mvni_day2_ds.resources | length > 0
+    and (_mvni_day2_ds.resources[0].status.desiredNumberScheduled | default(-1)) > 0
+    and (_mvni_day2_ds.resources[0].status.numberReady | default(-1))
+        == _mvni_day2_ds.resources[0].status.desiredNumberScheduled
+  retries: 90
+  delay: 2
+  changed_when: false

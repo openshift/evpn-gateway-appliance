@@ -1,20 +1,32 @@
 ---
-# L2 reachability on the primary EVPN CUDN: run by the kind scenario AFTER
-# network.evpn_gateway.deploy. The workload pod is removed even when the
-# reachability assertions fail.
-- name: L2 pod reachability on the primary CUDN
-  hosts: onprem_appliances
+# L2 reachability on the primary CUDN: run by the kind scenario AFTER
+# network.evpn_gateway.deploy and the strict health check. The workload pod
+# is removed even when its creation or the reachability assertions fail.
+
+- name: Verify workload L2 reachability
+  # No connection: local here — it would override the delegated hosts' SSH and run the checks on the controller.
+  hosts: localhost
+  gather_facts: false
+  become: false
   tasks:
-    - name: Assert L2 reachability, always removing the workload
+    - name: Check workload reachability
+      # Creation is inside the block so even a failed creation runs the always-cleanup.
       block:
-        - name: Apply the workload pod on the primary CUDN
+        - name: Create the workload pod and discover its address
           ansible.builtin.include_role:
             name: network.evpn_gateway_test.evpn_kind_workload
             tasks_from: create_pod
-        - name: Assert the appliance reaches the workload pod
+        - name: Verify reachability from each appliance
           ansible.builtin.include_role:
             name: network.evpn_gateway_test.evpn_tests
             tasks_from: evpn_onprem_l2_reachability
+            apply:
+              delegate_to: "{{ appliance }}"
+              # Tolerate a lost SSH session so the always-cleanup still runs; the role's asserts fail the run.
+              ignore_unreachable: true
+          loop: "{{ groups['onprem_appliances'] }}"
+          loop_control:
+            loop_var: appliance
       always:
         - name: Remove the workload pod
           ansible.builtin.include_role:

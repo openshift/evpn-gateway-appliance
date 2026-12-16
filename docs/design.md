@@ -620,17 +620,19 @@ failover is ~150ms.
 
 The production `health_check.yml` playbook calls the `health_check` task entry
 points of `evpn_cloud_infra` and `evpn_onprem_appliance`. Deployment imports
-the same playbook after both sides are configured and the convergence wait.
-The checks do not change managed-host configuration.
+it after the convergence wait with `evpn_health_check_workload: false`; the
+standalone playbook honors an inventory-set value (default false): set it
+true to also assert the workload BGP sessions, EVPN prefixes and per-VNI
+remote VTEPs. The checks do not change managed-host configuration.
 
 **Infra router:**
 
 - FRR container running
 - WireGuard interface up (if tunnel.type == wireguard)
-- BGP session to workload is Established
+- BGP session to workload is Established (strict standalone only)
 - BGP session to on-prem is Established
 - EVPN prefixes relayed from on-prem (pfxRcd > 0)
-- EVPN prefixes relayed from workload (pfxRcd > 0)
+- EVPN prefixes relayed from workload (pfxRcd > 0; strict standalone only)
 - No VXLAN interfaces exist (confirms relay-only role)
 
 **On-prem appliance:**
@@ -638,7 +640,7 @@ The checks do not change managed-host configuration.
 - FRR container running
 - WireGuard interface up (if tunnel.type == wireguard)
 - BGP session to infra is Established
-- Each VNI has ≥ 1 remote VTEP
+- Each VNI has ≥ 1 remote VTEP (strict standalone only)
 - Local Ethernet Segment operationally up (when two appliances are configured)
 
 Production workload peers are OCP-native and are not SSH-managed by these

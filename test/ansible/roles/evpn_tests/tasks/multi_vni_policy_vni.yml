@@ -1,0 +1,68 @@
+# Per-VNI route-target proof (CORENET-7513), run per stretch (mvni_stretch).
+# The CUDNs set no routeTarget, so frr-k8s auto-derives <router-ASN>:<VNI> for
+# both import and export; the appliance imports the workload and on-prem RTs
+# and exports its own. Both ASNs come from the deployed configuration
+# (mvni_asn, set by multi_vni_facts.yml).
+- name: "MVNI [onprem]: read vni {{ 10000 + mvni_stretch.vlan }} route-target policy"
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - frr
+      - vtysh
+      - -c
+      - "show bgp l2vpn evpn vni {{ 10000 + mvni_stretch.vlan }} json"
+  register: _mvni_vni_policy_appliance
+  changed_when: false
+  become: true
+
+- name: "MVNI [k8s]: read vni {{ 10000 + mvni_stretch.vlan }} policy on every frr-k8s pod"
+  # The frr container has no shell; k8s_exec passes the command through
+  # shlex.split, so the quoted vtysh argument reaches it intact.
+  kubernetes.core.k8s_exec:
+    namespace: "{{ frr_kubernetes_namespace }}"
+    pod: "{{ pod }}"
+    container: frr
+    command: vtysh -c "show bgp l2vpn evpn vni {{ 10000 + mvni_stretch.vlan }} json"
+  register: _mvni_vni_policy_frr
+  loop: "{{ mvni_frr_pods }}"
+  loop_control:
+    label: "{{ pod }}"
+    loop_var: pod
+  delegate_to: localhost
+  run_once: true
+
+- name: "MVNI [onprem]: vni {{ 10000 + mvni_stretch.vlan }} route targets are exactly as deployed"
+  vars:
+    _workload_rt: "{{ mvni_asn.workload }}:{{ 10000 + mvni_stretch.vlan }}"
+    _onprem_rt: "{{ mvni_asn.onprem }}:{{ 10000 + mvni_stretch.vlan }}"
+    _appliance_doc: "{{ _mvni_vni_policy_appliance.stdout | from_json }}"
+  ansible.builtin.assert:
+    that:
+      - _appliance_doc | network.evpn_gateway_test.mvni_import_rts == ([_onprem_rt, _workload_rt] | sort)
+      - _appliance_doc | network.evpn_gateway_test.mvni_export_rts == [_onprem_rt]
+    fail_msg: >-
+      vni {{ 10000 + mvni_stretch.vlan }} on the appliance: import
+      {{ _appliance_doc | network.evpn_gateway_test.mvni_import_rts }}, export
+      {{ _appliance_doc | network.evpn_gateway_test.mvni_export_rts }}; want import
+      [{{ _onprem_rt }}, {{ _workload_rt }}], export [{{ _onprem_rt }}].
+      vtysh stdout: {{ _mvni_vni_policy_appliance.stdout | default('<no output>', true) }}
+
+- name: "MVNI [k8s]: vni {{ 10000 + mvni_stretch.vlan }} route targets on every frr-k8s pod are only the workload one"
+  vars:
+    _workload_rt: "{{ mvni_asn.workload }}:{{ 10000 + mvni_stretch.vlan }}"
+    _entry_doc: "{{ entry.stdout | from_json }}"
+  ansible.builtin.assert:
+    that:
+      - _entry_doc | network.evpn_gateway_test.mvni_import_rts == [_workload_rt]
+      - _entry_doc | network.evpn_gateway_test.mvni_export_rts == [_workload_rt]
+    fail_msg: >-
+      vni {{ 10000 + mvni_stretch.vlan }} on frr-k8s pod {{ entry.pod }}: import
+      {{ _entry_doc | network.evpn_gateway_test.mvni_import_rts }}, export
+      {{ _entry_doc | network.evpn_gateway_test.mvni_export_rts }}; want only [{{ _workload_rt }}].
+      vtysh stdout: {{ entry.stdout | default('<no output>', true) }}
+  loop: "{{ _mvni_vni_policy_frr.results }}"
+  loop_control:
+    label: "{{ entry.pod }}"
+    loop_var: entry
+  run_once: true

@@ -32,10 +32,12 @@ monitoring:
   frr_exporter: true
 
 # The kind lane runs WireGuard on purpose. kind has no OpenShift Network to read the MTU from, so this
-# declares the CUDN's (manifests/ega-evpn-cudn.yml).
+# declares the CUDN's (test/ansible/roles/evpn_kind_workload/files/ega-evpn-cudn.yml).
 evpn_preflight_accept_internet_mode_limits: true
 evpn_preflight_workload_mtu: 1300
 
+# The workload objects exist as post-deploy test fixtures, so the strict standalone health check runs after them.
+evpn_health_check_workload: true
 
 # frr-k8s pod discovery inputs for the cloud infra role.
 frr_kubernetes_namespace: frr-k8s-system

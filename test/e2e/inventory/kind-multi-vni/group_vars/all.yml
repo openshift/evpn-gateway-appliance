@@ -1,0 +1,58 @@
+# Multi-VLAN stretch variant of the kind inventory (CORENET-7513): the kind
+# cluster, fabric and BGP ASNs are the single-stretch kind lane's; only the
+# stretch list differs — the three sample VLANs of docs/design.md §3. Scenario
+# playbooks pass the day-2 VLAN 400 list explicitly where needed.
+---
+# Copy of the base inventory: same appliance/relay hosts, kind bridge VPC,
+# WireGuard tunnel and BGP ASNs. The VTEP/relay topology is unchanged — the
+# extra VNIs ride the same session.
+tunnel:
+  type: wireguard
+  mtu_mode: unsafe
+  onprem_ip: 10.44.44.1
+  cloud_ip: 10.44.44.2
+  network_cidr: 10.44.44.0/24
+  port: 51820
+
+infra_relay_host: infra-router
+
+infra_vpc_cidr: 10.100.0.0/16
+# Kind bridge prefix. The topology routes this via the TGW, and the VTEP uses it.
+workload_vpc_cidr: 10.89.0.0/24
+ocp_pod_network_cidr: 10.244.0.0/16
+
+bgp:
+  onprem_asn: 65044
+  infra_asn: 65100
+  workload_asn: 65200
+
+stretches:
+  - vlan: 100
+    name: production
+    subnet: 10.42.1.0/24
+    onprem_gateway: 10.42.1.1
+    cloud_gateway: 10.42.1.2
+  - vlan: 200
+    name: staging
+    subnet: 10.42.2.0/24
+    onprem_gateway: 10.42.2.1
+    cloud_gateway: 10.42.2.2
+  - vlan: 300
+    name: management
+    subnet: 10.42.3.0/24
+    onprem_gateway: 10.42.3.1
+    cloud_gateway: 10.42.3.2
+
+monitoring:
+  # Both exporters run from systemd units in the appliance image.
+  node_exporter: true
+  frr_exporter: true
+
+# frr-k8s pod discovery inputs for the cloud infra role.
+frr_kubernetes_namespace: frr-k8s-system
+frr_kubernetes_label: app=frr-k8s
+
+# The kind lane runs WireGuard on purpose. kind has no OpenShift Network to read the MTU from, so this
+# declares the CUDN's (manifests/ega-evpn-cudn.yml).
+evpn_health_check_accept_internet_mode_limits: true
+evpn_health_check_workload_mtu: 1300

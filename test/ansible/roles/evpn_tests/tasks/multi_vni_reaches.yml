@@ -1,0 +1,10 @@
+# Same-VLAN reachability over every active stretch (CORENET-7513): each
+# simulated host (vm-<name>) reaches every workload pod of its own UDN on
+# every kind node (ICMP + HTTP). A thin loop wrapper over multi_vni_reach.yml,
+# which needs the facts from multi_vni_facts.yml.
+- name: "MVNI: same-VLAN reachability, every stretch"
+  ansible.builtin.include_tasks: multi_vni_reach.yml
+  loop: "{{ mvni_stretches }}"
+  loop_control:
+    loop_var: mvni_stretch
+    label: "vm-{{ mvni_stretch.name }}"

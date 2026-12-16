@@ -118,4 +118,7 @@
         seconds: 30
 
 - name: Health checks
+  # Explicit false beats a leftover inventory true; the strict standalone health_check.yml asserts the workload state.
   ansible.builtin.import_playbook: health_check.yml
+  vars:
+    evpn_health_check_workload: false

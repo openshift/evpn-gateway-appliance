@@ -28,12 +28,19 @@
       delay: 5
       changed_when: false
       become: true
+    # An ignored unreachable result is not a failure; fail explicitly so the route proof is never skipped.
+    - name: "L2POD [onprem]: the appliance was reachable for the route probe"
+      ansible.builtin.assert:
+        that: _l2_pod_macip is reachable
+        fail_msg: >-
+          The appliance {{ appliance }} was unreachable for the type-2 (MAC/IP)
+          route probe: {{ _l2_pod_macip.msg | default('<no error captured>') }}
   rescue:
-    - name: "L2POD [onprem]: report the missing type-2 route"
+    - name: "L2POD [onprem]: report the failed type-2 route probe"
       ansible.builtin.fail:
         msg: >-
-          No type-2 (MAC/IP) route for the workload pod ({{ evpn_kind_workload_pod_ip }} /
-          {{ evpn_kind_workload_pod_mac }}); vtysh rc {{ ansible_failed_result.rc | default('<none>') }},
+          {{ ansible_failed_result.msg | default('No type-2 (MAC/IP) route found') }};
+          vtysh rc {{ ansible_failed_result.rc | default('<none>') }},
           stderr {{ ansible_failed_result.stderr | default('<none>') }};
           EVPN MAC/IP table: {{ _l2_pod_macip.stdout | default('<no output>', true) }}
 
@@ -80,6 +87,18 @@
   delay: 5
   changed_when: false
   become: true
+
+- name: "L2POD [onprem]: the appliance was reachable for the reachability probes"
+  # An ignored unreachable ping/HTTP result must fail the check explicitly.
+  ansible.builtin.assert:
+    that:
+      - _l2_pod_vm_ping is reachable
+      - _l2_pod_vm_http is reachable
+    fail_msg: >-
+      The appliance {{ appliance }} was unreachable for the VM reachability
+      probes; ping unreachable: {{ _l2_pod_vm_ping.unreachable | default(false) }},
+      HTTP unreachable: {{ _l2_pod_vm_http.unreachable | default(false) }}:
+      {{ _l2_pod_vm_http.msg | default('<no error captured>') }}
 
 - name: "L2POD [onprem]: assert the simulated VM reached the workload"
   ansible.builtin.assert:

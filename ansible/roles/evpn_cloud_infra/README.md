@@ -29,8 +29,9 @@ pods on the Ansible controller into `cloud_workload`.
 
 Use `tasks_from: health_check` to check an already configured relay without
 running deployment tasks. It checks the FRR container, BGP sessions and
-received EVPN prefixes from the appliance and every workload peer, absence
-of VXLAN interfaces, and WireGuard handshake presence when selected.
+received EVPN prefixes from the appliance and — when
+`evpn_health_check_workload` is true (default false) — every workload peer,
+absence of VXLAN interfaces, and WireGuard handshake presence when selected.
 
 Health checks share the complete `main` argument spec: supply the normal relay
 deployment inputs, including `private_ip`, `tunnel`, `bgp`, and `stretches`,
