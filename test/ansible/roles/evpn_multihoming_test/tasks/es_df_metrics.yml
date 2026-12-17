@@ -1,0 +1,47 @@
+---
+# CORENET-7763: the e2e proof of the DF state series. The assertions read each
+# appliance's textfile output and require it to match the EVPN state the
+# scenario already drives: exactly one DF per segment among fresh, eligible
+# members. The alert itself is covered by the promtool rule tests, whose cases
+# mirror these transitions; this file proves the producer reports them.
+# Expected DF owner: set by the caller (appliance-a in steady state, or the
+# surviving appliance during a failure).
+- name: Read the ES DF state series
+  ansible.builtin.command: cat /var/lib/node_exporter/textfile/ega_es_df.prom
+  delegate_to: "{{ item }}"
+  register: es_df_series
+  changed_when: false
+  loop: "{{ groups['onprem_appliances'] }}"
+
+- name: Require the DF state series to match the segment
+  vars:
+    esi: '03:02:65:67:61:00:01:00:00:01'
+    lines: "{{ es_df_series.results | map(attribute='stdout_lines') | list }}"
+    df_votes: >-
+      {{ lines | flatten
+         | select('match', '^ega_evpn_es_df\{esi="' + esi + '"\} [01]$')
+         | map('regex_replace', '^.* ([01])$', '\1') | map('int') | list }}
+    eligible_votes: >-
+      {{ lines | flatten
+         | select('match', '^ega_evpn_es_eligible\{esi="' + esi + '"\} [01]$')
+         | map('regex_replace', '^.* ([01])$', '\1') | map('int') | list }}
+    fresh: >-
+      {{ lines | flatten | select('match', '^ega_evpn_es_probe_success 1$') | list | length }}
+    eligible_df_count: >-
+      {{ df_votes | zip(eligible_votes) | map('join', ' ') | select('equalto', '1 1') | list | length }}
+  ansible.builtin.assert:
+    that:
+      - fresh == groups['onprem_appliances'] | length
+      - df_votes | length == groups['onprem_appliances'] | length
+      - eligible_votes | length == groups['onprem_appliances'] | length
+      # A steady-state segment has exactly one DF among its eligible members,
+      # counted the same way the alert does: a member votes DF only when both
+      # its df and eligible series are 1. During a failure the caller sets
+      # expected_df_count for the members that remain; a member cut from its
+      # access link reports not eligible, so its vote drops out.
+      - eligible_df_count == expected_df_count | default(1)
+    fail_msg: >-
+      The DF state series do not match the segment state
+      (df={{ df_votes }}, eligible={{ eligible_votes }}, fresh={{ fresh }},
+      eligible_df_count={{ eligible_df_count }}, expected={{ expected_df_count | default(1) }}):
+      {{ lines | flatten | list }}

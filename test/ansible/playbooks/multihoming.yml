@@ -109,5 +109,14 @@
         name: network.evpn_gateway_test.evpn_multihoming_test
         tasks_from: workload
 
+    # CORENET-7763: the recovered overlay ends with appliance-a as the DF again,
+    # so the producer must report exactly one eligible DF per segment.
+    - name: Prove the ES DF state series
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_multihoming_test
+        tasks_from: es_df_metrics
+      vars:
+        expected_df_count: 1
+
 - name: Exercise relay outages after both appliances have recovered
   ansible.builtin.import_playbook: relay_ha.yml

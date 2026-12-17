@@ -18,3 +18,10 @@ argument_specs:
             type: bool
             default: true
             description: Run node-exporter.service; false stops and masks it.
+          es_df_exporter:
+            type: bool
+            default: false
+            description: >-
+              Run the Ethernet segment DF state producer (CORENET-7763), a 30s timer that
+              reports each local segment's DF role and eligibility through node-exporter's
+              textfile collector. Requires node_exporter.

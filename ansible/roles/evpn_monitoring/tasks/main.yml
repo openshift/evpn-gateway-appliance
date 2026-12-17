@@ -63,3 +63,138 @@
           frr-metrics did not serve metrics on https://127.0.0.1:7573. It needs an FRR payload
           whose frr-metrics has --disable-metrics-auth (openshift/frr#149); check
           journalctl -u frr-metrics.
+
+# ── Ethernet segment DF state (CORENET-7763) ──────────────────
+- name: Ensure node-exporter textfile directory exists
+  ansible.builtin.file:
+    path: /var/lib/node_exporter/textfile
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+    setype: container_file_t  # node-exporter reads it from a container
+  when: (monitoring | default({})).node_exporter | default(true) | bool
+
+- name: Configure the ES DF state producer
+  when:
+    - "'onprem_appliances' in group_names"
+    - (monitoring | default({})).node_exporter | default(true) | bool
+    - (monitoring | default({})).es_df_exporter | default(false) | bool
+  block:
+    # /usr is read-only on bootc; keep the script in /etc and run it through sh.
+    - name: Ensure the producer directory exists
+      ansible.builtin.file:
+        path: /etc/ega
+        state: directory
+        mode: "0755"
+
+    - name: Install the ES DF state producer
+      ansible.builtin.copy:
+        src: ega-es-df.sh
+        dest: /etc/ega/ega-es-df.sh
+        mode: "0644"
+
+    - name: Install the ES DF state producer units
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/{{ item.name }}
+        content: "{{ item.content }}"
+        mode: "0644"
+      loop:
+        - name: ega-es-df.service
+          content: |
+            [Unit]
+            Description=EGA Ethernet segment DF state producer
+
+            [Service]
+            Type=oneshot
+            # podman exec needs /run writable for the container's attach socket.
+            ExecStart=/bin/sh /etc/ega/ega-es-df.sh
+            NoNewPrivileges=yes
+            PrivateTmp=yes
+            ProtectHome=yes
+            ReadWritePaths=/var/lib/node_exporter/textfile /run
+        - name: ega-es-df.timer
+          content: |
+            [Unit]
+            Description=Report EGA Ethernet segment DF state every 30 seconds
+
+            [Timer]
+            OnBootSec=30s
+            OnUnitActiveSec=30s
+            AccuracySec=1s
+
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: "{{ item.name }}"
+
+    # Always reload: a rerun after a failed run must not keep stale units. The units are not
+    # copied in check mode, so there is nothing to start.
+    - name: Enable the ES DF state producer timer
+      ansible.builtin.systemd:
+        name: ega-es-df.timer
+        daemon_reload: true
+        state: started
+        enabled: true
+      when: not ansible_check_mode
+
+    # Run one pass and wait for node-exporter to serve its series, so a deploy
+    # also fails on an image whose node-exporter cannot read the textfile directory.
+    - name: Run one producer pass
+      ansible.builtin.systemd:
+        name: ega-es-df.service
+        state: started
+      when: not ansible_check_mode
+
+    - name: Validate the DF state producer output
+      when: not ansible_check_mode
+      block:
+        - name: Wait for node-exporter to serve the DF state series
+          ansible.builtin.uri:
+            url: http://127.0.0.1:9100/metrics
+            return_content: true
+            timeout: 10
+          register: _evpn_monitoring_es_df
+          until: _evpn_monitoring_es_df.status == 200 and _evpn_monitoring_es_df.content is search('ega_evpn_es_df\\{')
+          retries: 24
+          delay: 5
+      rescue:
+        - name: Collect the node-exporter failure evidence
+          ansible.builtin.command: "{{ item }}"
+          register: _evpn_monitoring_es_df_evidence
+          changed_when: false
+          loop:
+            - systemctl status node-exporter.service --no-pager -l
+            - journalctl -u node-exporter.service -n 30 --no-pager
+            - podman ps -a --filter name=node_exporter
+          failed_when: false
+
+        - name: Report that the DF state series is not served
+          ansible.builtin.fail:
+            msg: >-
+              node-exporter did not serve the DF state series on {{ inventory_hostname }}:
+              {{ _evpn_monitoring_es_df_evidence.results | map(attribute='stdout') | join('\n---\n') }}
+
+- name: Remove the ES DF state producer
+  when:
+    - "'onprem_appliances' in group_names"
+    - not (monitoring | default({})).es_df_exporter | default(false) | bool
+  block:
+    - name: Stop the ES DF state producer timer
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: stopped
+        enabled: false
+      loop: [ega-es-df.timer, ega-es-df.service]
+      failed_when: false
+      when: not ansible_check_mode
+
+    - name: Remove the ES DF state producer files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/ega-es-df.timer
+        - /etc/systemd/system/ega-es-df.service
+        - /etc/ega/ega-es-df.sh
+        - /var/lib/node_exporter/textfile/ega_es_df.prom

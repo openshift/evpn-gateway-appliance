@@ -597,3 +597,133 @@ tests:
       - expr: ALERTS{alertname="EGABfdPeerFlapping",instance="df"}
         eval_time: 25m
         exp_samples: []
+  # EGAEvpnEsDfNotUnique: a segment with a fresh, eligible member must have exactly
+  # one DF among those members. Eligibility is the producer's own computation (oper
+  # up, ready for BGP, not in bypass) because zebra reports a down segment as non-DF
+  # and a bypassed or not-ready one as DF; probe_success 0 makes a member's vote
+  # stale, and a segment with no fresh eligible member does not fire.
+  - name: Healthy segment does not fire
+    interval: 1m
+    input_series:
+      - series: ega_evpn_es_df{job="node",instance="appliance-a",esi="03:02:65:67:61:00:01:00:00:01"}
+        values: '1+0x10'
+      - series: ega_evpn_es_eligible{job="node",instance="appliance-a",esi="03:02:65:67:61:00:01:00:00:01"}
+        values: '1+0x10'
+      - series: ega_evpn_es_df{job="node",instance="appliance-b",esi="03:02:65:67:61:00:01:00:00:01"}
+        values: '0+0x10'
+      - series: ega_evpn_es_eligible{job="node",instance="appliance-b",esi="03:02:65:67:61:00:01:00:00:01"}
+        values: '1+0x10'
+      - series: ega_evpn_es_probe_success{job="node",instance="appliance-a"}
+        values: '1+0x10'
+      - series: ega_evpn_es_probe_success{job="node",instance="appliance-b"}
+        values: '1+0x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: EGAEvpnEsDfNotUnique
+        exp_alerts: []
+  - name: Two DFs fire after the handover allowance
+    interval: 1m
+    input_series:
+      - series: ega_evpn_es_df{job="node",instance="appliance-a",esi="03:02:65:67:61:00:01:00:00:01"}
+        values: '1+0x10'
+      - series: ega_evpn_es_eligible{job="node",instance="appliance-a",esi="03:02:65:67:61:00:01:00:00:01"}
+        values: '1+0x10'
+      - series: ega_evpn_es_df{job="node",instance="appliance-b",esi="03:02:65:67:61:00:01:00:00:01"}
+        values: '1+0x10'
+      - series: ega_evpn_es_eligible{job="node",instance="appliance-b",esi="03:02:65:67:61:00:01:00:00:01"}
+        values: '1+0x10'
+      - series: ega_evpn_es_probe_success{job="node",instance="appliance-a"}
+        values: '1+0x10'
+      - series: ega_evpn_es_probe_success{job="node",instance="appliance-b"}
+        values: '1+0x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: EGAEvpnEsDfNotUnique
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: EGAEvpnEsDfNotUnique
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              netobserv: "true"
+              esi: 03:02:65:67:61:00:01:00:00:01
+            exp_annotations:
+              summary: "Ethernet segment 03:02:65:67:61:00:01:00:00:01 has 2 designated forwarders"
+              runbook_url: https://github.com/openshift/evpn-gateway-appliance/blob/main/monitoring/runbooks.md#egaevpnesdfnotunique
+              netobserv_io_network_health: '{}'
+              description: >-
+                Ethernet segment 03:02:65:67:61:00:01:00:00:01 has had no DF or more than one for 5m
+                across its fresh, eligible members; it is now 2. Members that are down, bypassed, not
+                ready for BGP or stale do not count as a DF vote, and a segment whose eligible members
+                all went away does not fire.
+  - name: Zero DFs with a fresh eligible member fires
+    interval: 1m
+    input_series:
+      - series: ega_evpn_es_df{job="node",instance="appliance-a",esi="03:02:65:67:61:00:01:00:00:01"}
+        values: '0+0x10'
+      - series: ega_evpn_es_eligible{job="node",instance="appliance-a",esi="03:02:65:67:61:00:01:00:00:01"}
+        values: '1+0x10'
+      - series: ega_evpn_es_probe_success{job="node",instance="appliance-a"}
+        values: '1+0x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: EGAEvpnEsDfNotUnique
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              netobserv: "true"
+              esi: 03:02:65:67:61:00:01:00:00:01
+            exp_annotations:
+              summary: "Ethernet segment 03:02:65:67:61:00:01:00:00:01 has 0 designated forwarders"
+              runbook_url: https://github.com/openshift/evpn-gateway-appliance/blob/main/monitoring/runbooks.md#egaevpnesdfnotunique
+              netobserv_io_network_health: '{}'
+              description: >-
+                Ethernet segment 03:02:65:67:61:00:01:00:00:01 has had no DF or more than one for 5m
+                across its fresh, eligible members; it is now 0. Members that are down, bypassed, not
+                ready for BGP or stale do not count as a DF vote, and a segment whose eligible members
+                all went away does not fire.
+  - name: A bypassed DF does not count and a stale member is absent
+    interval: 1m
+    input_series:
+      # appliance-a: bypassed, zebra reports DF but the producer marks it ineligible.
+      - series: ega_evpn_es_df{job="node",instance="appliance-a",esi="03:02:65:67:61:00:01:00:00:01"}
+        values: '1+0x10'
+      - series: ega_evpn_es_eligible{job="node",instance="appliance-a",esi="03:02:65:67:61:00:01:00:00:01"}
+        values: '0+0x10'
+      - series: ega_evpn_es_probe_success{job="node",instance="appliance-a"}
+        values: '1+0x10'
+      # appliance-b: the eligible DF, so the segment is healthy.
+      - series: ega_evpn_es_df{job="node",instance="appliance-b",esi="03:02:65:67:61:00:01:00:00:01"}
+        values: '1+0x10'
+      - series: ega_evpn_es_eligible{job="node",instance="appliance-b",esi="03:02:65:67:61:00:01:00:00:01"}
+        values: '1+0x10'
+      - series: ega_evpn_es_probe_success{job="node",instance="appliance-b"}
+        values: '1+0x10'
+      # appliance-c: reports non-DF but its producer went stale; its vote must not
+      # count, so the segment still has exactly one fresh eligible DF.
+      - series: ega_evpn_es_df{job="node",instance="appliance-c",esi="03:02:65:67:61:00:01:00:00:01"}
+        values: '0+0x10'
+      - series: ega_evpn_es_eligible{job="node",instance="appliance-c",esi="03:02:65:67:61:00:01:00:00:01"}
+        values: '1+0x10'
+      - series: ega_evpn_es_probe_success{job="node",instance="appliance-c"}
+        values: '0+0x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: EGAEvpnEsDfNotUnique
+        exp_alerts: []
+  - name: No fresh eligible member does not fire
+    interval: 1m
+    input_series:
+      # Both members stale: nothing to elect among; the alert must stay silent.
+      - series: ega_evpn_es_df{job="node",instance="appliance-a",esi="03:02:65:67:61:00:01:00:00:01"}
+        values: '0+0x10'
+      - series: ega_evpn_es_eligible{job="node",instance="appliance-a",esi="03:02:65:67:61:00:01:00:00:01"}
+        values: '1+0x10'
+      - series: ega_evpn_es_probe_success{job="node",instance="appliance-a"}
+        values: '0+0x10'
+      - series: ega_evpn_es_probe_success{job="node",instance="appliance-b"}
+        values: '0+0x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: EGAEvpnEsDfNotUnique
+        exp_alerts: []

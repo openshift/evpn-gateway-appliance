@@ -459,6 +459,67 @@
           "hideZeros": true
         }
       }
+    },
+    {
+      "id": 8,
+      "title": "Ethernet segment DF state",
+      "type": "state-timeline",
+      "description": "This VTEP's designated-forwarder role per Ethernet segment. Members that are down, bypassed, not ready for BGP or stale are not eligible and do not count as a DF vote; ega_evpn_es_probe_success 0 means the producer is stale.",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 36
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Down",
+                  "color": "red",
+                  "index": 0
+                },
+                "1": {
+                  "text": "Up",
+                  "color": "green",
+                  "index": 1
+                }
+              }
+            }
+          ]
+        }
+      },
+      "options": {
+        "rowHeight": 0.8
+      },
+      "targets": [
+        {
+          "expr": "ega_evpn_es_df{job=~\"$job\", instance=~\"$instance\"}",
+          "legendFormat": "{{ instance }} {{ esi }}",
+          "refId": "A"
+        },
+        {
+          "expr": "ega_evpn_es_eligible{job=~\"$job\", instance=~\"$instance\"}",
+          "legendFormat": "{{ instance }} {{ esi }} eligible",
+          "refId": "B"
+        },
+        {
+          "expr": "ega_evpn_es_probe_success{job=~\"$job\", instance=~\"$instance\"}",
+          "legendFormat": "{{ instance }} producer",
+          "refId": "C"
+        }
+      ]
     }
   ]
 }

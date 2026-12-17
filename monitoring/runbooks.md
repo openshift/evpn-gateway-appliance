@@ -234,3 +234,24 @@ alert firing; README.md says how to alert only when every tunnel is down.
   4500 reach the tunnel's outside address.
 
 Restore the tunnel on the customer gateway.
+
+## EGAEvpnEsDfNotUnique
+
+An Ethernet segment has no designated forwarder, or more than one, among its fresh, eligible
+members for longer than the 5m handover allowance. With an active election, no DF means no
+VTEP forwards BUM traffic (such as ARP) from the overlay to the multihomed host, and two DFs
+send it twice. Members that are down, bypassed, not ready for BGP or stale (their
+`ega-es-df` producer failed) do not count as a DF vote, and a segment whose eligible members
+all went away does not fire.
+
+- Read the per-VTEP state: `podman exec frr vtysh -c "show evpn es detail json"` on each
+  appliance of the segment, and check the `df`, `nonDF`, `operUp`, `readyForBgp` and
+  `bypass` flags plus `dfPreference`.
+- Check the producer on each appliance: `systemctl status ega-es-df.timer` and
+  `cat /var/lib/node_exporter/textfile/ega_es_df.prom`; a failed or unreadable producer
+  leaves its series stale (`ega_evpn_es_probe_success 0`).
+- A split-brain (two DFs) usually means the VTEPs cannot see each other's Type-4 routes:
+  check the BGP sessions to the relays and the relay health.
+- No DF with eligible members usually means the election did not converge after a
+  transition: restarting FRR on one member (`systemctl restart frr-container.service`)
+  re-runs the election, and the 5m allowance covers a normal handover.

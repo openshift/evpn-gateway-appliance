@@ -137,3 +137,38 @@ groups:
           description: >-
             {{ $labels.job }}/{{ $labels.instance }}: 3 or more BFD down events for {{ $labels.peer }} in VRF
             {{ $labels.vrf }} in 10m, held for 5m.
+      # EVPN multihoming needs exactly one designated forwarder per Ethernet
+      # segment: with an active election, none means no VTEP sends BUM traffic such as ARP
+      # from the overlay to the multihomed host, and two send it twice. No single node sees
+      # the others' election, so this sums each VTEP's ega_evpn_es_df by esi. The producer
+      # computes eligibility (oper up, ready for BGP, not in bypass) because zebra reports a
+      # down segment as non-DF and a bypassed or not-ready one as DF; a failed or unreadable
+      # producer leaves its series stale, and staleness makes a member absent rather than a
+      # non-DF vote. ESIs must be unique across everything this Prometheus scrapes.
+      - alert: EGAEvpnEsDfNotUnique
+        expr: >-
+          (
+            sum by (esi) (
+              ega_evpn_es_df * ega_evpn_es_eligible
+              * on (instance) group_left() ega_evpn_es_probe_success
+            ) != 1
+          )
+          and on (esi) (
+            sum by (esi) (
+              ega_evpn_es_eligible
+              * on (instance) group_left() ega_evpn_es_probe_success
+            ) > 0
+          )
+        for: 5m
+        labels:
+          severity: warning
+          netobserv: "true"
+        annotations:
+          summary: 'Ethernet segment {{ $labels.esi }} has {{ $value }} designated forwarders'
+          runbook_url: https://github.com/openshift/evpn-gateway-appliance/blob/main/monitoring/runbooks.md#egaevpnesdfnotunique
+          netobserv_io_network_health: '{}'
+          description: >-
+            Ethernet segment {{ $labels.esi }} has had no DF or more than one for 5m across its
+            fresh, eligible members; it is now {{ $value }}. Members that are down, bypassed,
+            not ready for BGP or stale do not count as a DF vote, and a segment whose eligible
+            members all went away does not fire.
