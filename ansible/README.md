@@ -69,7 +69,7 @@ The machine running these playbooks needs:
 - **ansible-core** — declared minimum 2.16 (`meta/runtime.yml`); CI tests 2.21 on
   Python 3.12 (`Dockerfile.ci`).
 - **Collections** — the Quick start command installs this collection and resolves
-  `galaxy.yml`'s dependencies from Hub: ansible.utils >=6.0.2, ansible.posix, amazon.aws >=9.0.0,
+  `galaxy.yml`'s dependencies from Hub: ansible.utils >=6.0.2, ansible.posix, amazon.aws >=10.3.2 and <12.0.0,
   containers.podman, kubernetes.core.
 - **Python** — 3.12 is the current CI-tested controller baseline. A supported
   ansible-core/Python/AAP matrix remains to be defined. Install `boto3`/`botocore`
@@ -116,7 +116,7 @@ ansible-playbook playbooks/health_check.yml
 For the AWS Site-to-Site VPN, set `tunnel.type: ipsec` and
 `evpn_aws_infra_vpn_customer_gateway_ip` (the appliance's static public IPv4
 address) before provisioning, then run the same playbooks. To tear down, run
-`teardown.yml` before `teardown-aws.yml`. Provisioning is not rerunnable, so to
+`teardown.yml` before `teardown-aws.yml`. Provisioning reconciles the VPCs and subnets but is not rerunnable for the rest of the play, so to
 change transport, tear down and provision again.
 Two appliances form one multihoming Ethernet Segment pair: distinct VTEP addresses and
 `bgp.onprem_asn` values, a shared ESI and anycast gateways, and one shared edge L2 through LACP.
