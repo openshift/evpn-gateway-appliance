@@ -39,7 +39,7 @@ VPN connection, tagged `Project: <project>` and `Name: <project>-cgw-<ip>` or `<
 customer gateway IPs and inside networks across appliances (AWS requires inside networks unique per TGW). Each customer gateway uses a project-specific device name to prevent AWS deduplicating gateways across
 projects with the same IP and ASN ([CLI behavior](https://docs.aws.amazon.com/cli/latest/reference/ec2/create-customer-gateway.html)).
 Rerunning IPsec provisioning with any project VPN present fails at preflight before anything is created.
-Provisioning creates new VPCs and a TGW on every run, so after any failed run, run teardown-aws.yml first. Adding or removing an appliance needs teardown-aws.yml and
+VPC and subnet provisioning reconciles existing resources, but the rest of the play still creates a new TGW and replaces other resources on every run, so after any failed run, run teardown-aws.yml first. Adding or removing an appliance needs teardown-aws.yml and
 a new provisioning run: deploy fails when the project's VPNs don't match the appliances.
 
 The fresh TGW's defaults associate and propagate the VPN attachments to its default route table.
@@ -104,10 +104,53 @@ never in CI.
 Role-owned inputs and the returned `evpn_aws_infra_{infra,workload}_{public,private}_ip` facts
 carry the `evpn_aws_infra_` prefix; shared settings such as `tunnel` do not.
 
+## Verify VPC and subnet reruns
+
+In the collection execution environment, run
+
+```bash
+ansible-playbook playbooks/provision-aws.yml --tags aws_network \
+  -e '{"evpn_aws_infra_project_name": "ega-verify", "evpn_aws_infra_aws_region": "eu-west-1", "tunnel": {"type": "wireguard", "port": 51820}}'
+```
+
+from the collection root with an isolated `evpn_aws_infra_project_name` and matching
+`evpn_aws_infra_aws_region`. Ansible validates the main argument spec even for a tagged
+run, so `tunnel` must come from an inventory or from extra vars, as above; `wireguard`
+requires `port`. Run it again with the same inputs. The second run must succeed with
+zero changes and report the same four IDs. Verify that the project tags identify
+exactly two VPCs and two subnets in the selected region. Clean up the isolated project
+with the same project name and region:
+
+```bash
+ansible-playbook playbooks/teardown-aws.yml \
+  -e '{"evpn_aws_infra_project_name": "ega-verify", "evpn_aws_infra_aws_region": "eu-west-1"}'
+```
+
+Repeat the query to confirm both counts are zero.
+
+The preflight checks both VPCs and their existing subnets before any network
+changes. It requires canonical IPv4 VPC CIDRs with a prefix between /16 and /23 and
+validates the derived /24 subnets. It rejects identical or overlapping infra and workload
+VPC ranges and existing subnets that overlap the intended /24 in a matched VPC, plus duplicate names, conflicting
+CIDRs or subnet availability zones, resources without the expected project
+tag, and Project-owned VPCs that claim an infra or workload role under a
+renamed or ambiguous candidate instead of adopting them. A VPC is a candidate
+when it matches the expected primary CIDR or carries the stable `evpn_role`
+tag the role sets on VPCs it creates; VPCs tagged only with `Name` and
+`Project` remain matched by name and CIDR and are adopted into `evpn_role` on
+the next reconcile. A full provisioning run is refused when a matching VPC
+already has an attached internet gateway, so rerunning cannot orphan a new
+gateway; the check runs before any changes, and the `aws_network` tag alone skips
+it along with the AMI lookup and the resources downstream of the network
+reconcile. A mixed `--tags untagged,aws_network` selection runs the guard
+because untagged gateway creation would otherwise proceed unchecked. The full
+play is still not idempotent beyond the VPCs and subnets;
+run teardown-aws.yml first for a clean reprovision. Run one provisioning
+process per project at a time. This check covers VPCs and subnets only.
+
 ## Known limitations (tracked, not fixed by this role)
 
-- Uses `aws` CLI calls instead of `amazon.aws` modules for provisioning (Python 3.14
-  compatibility was the prototype's rationale); `tasks/teardown.yml` mostly
-  uses `amazon.aws` modules (VPN teardown uses the CLI for TGW attachments and customer
-  gateways), so the two paths are inconsistent today.
+- The full provisioning play still uses the AWS CLI for resources outside
+  the VPC and subnet tasks. Use the `aws_network` tag for the isolated rerun
+  check. VPN teardown also uses CLI calls for TGW attachments and customer gateways.
 - VPN supports TGW only; a VGW would need provisioning, routing and handoff changes.

@@ -45,5 +45,9 @@ podman run --rm "$tag" sh -c '
 	set -e
 	wg --version
 	python3 -c "import netaddr, boto3; print(\"netaddr\", netaddr.__version__)"
+    python3 -c "import sys, boto3, botocore; print(sys.version); print(\"boto3\", boto3.__version__, \"botocore\", botocore.__version__)"
+    python3 -m pip check
+    ansible-galaxy collection list amazon.aws | grep -E "^amazon[.]aws[[:space:]]+11[.]5[.]0[[:space:]]*$"
+    ansible-doc amazon.aws.ec2_vpc_net amazon.aws.ec2_vpc_subnet >/dev/null
 	ansible-galaxy collection list 2>/dev/null | grep -E "evpn_gateway|ansible\.utils"'
 echo ">> EE canary OK: $tag"

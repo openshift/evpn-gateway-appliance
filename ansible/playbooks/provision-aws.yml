@@ -14,6 +14,7 @@
   gather_facts: false
   pre_tasks:
     - name: Require the control-node credential context
+      tags: [aws_network]
       ansible.builtin.assert:
         that:
           - ansible_connection | default('local') in ['local', 'ansible.builtin.local', 'ansible.legacy.local']
