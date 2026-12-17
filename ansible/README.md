@@ -284,8 +284,9 @@ ownership):
   (source-audit.md §1, "No BGP policy or limits").
 - `evpn_aws_infra`, including `teardown-aws.yml` for every transport, needs the AWS CLI, which
   AAP's supported EE lacks.
-- The image's exporters bind loopback and are unauthenticated; scraping them from another
-  host is not supported yet.
+- The image's exporters bind loopback by default and are unauthenticated. `monitoring.listen_address`
+  with `monitoring.allowed_sources` opens them to listed scrapers behind a source firewall, without
+  authentication, and node-exporter without encryption ([`evpn_monitoring`](roles/evpn_monitoring/README.md)).
 - Hosts without the appliance image, such as `provision-aws.yml`'s CentOS cloud routers,
   run no exporters.
 - Collection shape (layout) and publication channel are unresolved.

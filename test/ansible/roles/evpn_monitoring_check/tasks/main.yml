@@ -99,10 +99,20 @@
     fail_msg: "frr-metrics serves families missing from monitoring/frrk8s-metrics.txt: {{ _evpn_monitoring_check_unlisted }}"
     quiet: true
 
-- name: Check frr-metrics listens on loopback only
-  ansible.builtin.command: ss -Hltn 'sport = :7573'
+- name: Check the exporters listen on loopback only
+  ansible.builtin.command: ss -Hltn 'sport = :7573 or sport = :9100'
   register: _evpn_monitoring_check_listen
   changed_when: false
   failed_when: >-
-    _evpn_monitoring_check_listen.stdout_lines | length == 0 or
-    _evpn_monitoring_check_listen.stdout_lines | reject('search', ' 127[.]0[.]0[.]1:7573 ') | list | length > 0
+    _evpn_monitoring_check_listen.stdout_lines | length < 2 or
+    _evpn_monitoring_check_listen.stdout_lines | reject('search', ' 127[.]0[.]0[.]1:(7573|9100) ') | list | length > 0
+
+# Last: it restarts the exporters on other addresses and returns them to the default.
+- name: Check the play has a second host to scrape from
+  ansible.builtin.assert:
+    that: ansible_play_hosts_all | length > 1
+    fail_msg: Remote scraping needs a second host in the play to scrape from; do not limit this playbook to one host.
+    quiet: true
+
+- name: Check remote scraping
+  ansible.builtin.include_tasks: scrape_access.yml

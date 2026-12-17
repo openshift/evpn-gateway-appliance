@@ -1,0 +1,20 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Scope the EGA exporters' ports to the allowed scrape sources
+Before=network-pre.target frr-metrics.service node-exporter.service
+Wants=network-pre.target
+# nftables.service flushes the whole ruleset when it stops or reloads, which would delete this table and leave
+# the exporters open; follow it, so the exporters (which require this unit) stop with it.
+After=nftables.service firewalld.service
+PartOf=nftables.service
+ReloadPropagatedFrom=nftables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/ega/metrics-firewall.nft
+ExecReload=/usr/sbin/nft -f /etc/ega/metrics-firewall.nft
+ExecStop=-/usr/sbin/nft delete table inet ega_metrics
+
+[Install]
+WantedBy=multi-user.target

@@ -37,7 +37,7 @@ Proposed in [review](https://github.com/openshift/evpn-gateway-appliance/pull/45
 and integration instructions, and the deployment's operator chooses and configures the monitoring stack
 (a separately managed Prometheus, OpenShift user-workload monitoring, the Cluster Observability
 Operator or ACM); EGA deploys none. Packaging and publishing them is CORENET-7522's. The image's node-exporter binds
-loopback, and so does frr-metrics; remote scraping needs an access path, which CORENET-7704 owns;
+loopback by default, and so does frr-metrics; remote scraping is opt-in through `evpn_monitoring`'s `listen_address` and `allowed_sources` (CORENET-7751; a source firewall, no authentication);
 [evidence](frr-metrics-details.md#scrape-path-evidence).
 
 ## Rules and dashboards
@@ -89,4 +89,4 @@ handover allowance; until Jira changes, DF stays allocated to CORENET-7502.
 
 1. **Decision 10 owner:** approve running the `frr-rhel9` image's `frr-metrics` beside the
    embedded FRR for chunk A ([runtime shape](frr-metrics-details.md#runtime-shape-of-frr-metrics)).
-   #53 runs it confined (`container_t`) with FRR's SELinux label; CORENET-7704 reviews its access.
+   #53 runs it confined (`container_t`) with FRR's SELinux label; CORENET-7704 reviews its privileges and CORENET-7751 covers its endpoint binding and access.

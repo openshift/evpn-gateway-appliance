@@ -1,0 +1,218 @@
+---
+# Remote scrape access: loopback only by default, and with a listen address, reachable from the allowed
+# sources only. Each host takes the first other host of the play as its allowed scraper; any further host is a
+# disallowed one, and a later phase swaps the allowed list for a network no host is on.
+- name: Pick this host's scraper and address
+  ansible.builtin.set_fact:
+    _evpn_monitoring_check_address: "{{ ansible_host | default(inventory_hostname) }}"
+    _evpn_monitoring_check_scraper: "{{ (ansible_play_hosts_all | difference([inventory_hostname]))[0] }}"
+    _evpn_monitoring_check_others: "{{ (ansible_play_hosts_all | difference([inventory_hostname]))[1:] }}"
+
+- name: Pick the scraper's source address
+  ansible.builtin.set_fact:
+    _evpn_monitoring_check_scraper_ip: "{{ hostvars[_evpn_monitoring_check_scraper].ansible_host | default(_evpn_monitoring_check_scraper) }}"
+
+- name: Check a non-loopback address without allowed sources is refused
+  block:
+    - name: Ask for the address with no sources
+      ansible.builtin.include_role:
+        name: network.evpn_gateway.evpn_monitoring
+      vars:
+        monitoring:
+          listen_address: "{{ _evpn_monitoring_check_address }}"
+    - name: Fail if the role accepted it
+      ansible.builtin.fail:
+        msg: evpn_monitoring accepted a non-loopback listen_address with no allowed_sources
+  rescue:
+    - name: Check the role refused it for that reason
+      ansible.builtin.assert:
+        that: "'needs at least one allowed source' in ansible_failed_result.msg | default('')"
+        fail_msg: "The role failed, but not on the missing sources: {{ ansible_failed_result | default({}) }}"
+        quiet: true
+
+- name: Check the default rejects a remote scraper
+  ansible.builtin.include_tasks: probe.yml
+  vars:
+    _probe_from: "{{ _evpn_monitoring_check_scraper }}"
+    _probe_address: "{{ _evpn_monitoring_check_address }}"
+    _probe_expect: false
+    _probe_what: default loopback binding
+
+# A failure below must not leave this host exposed for the playbooks that follow.
+- name: Check remote scraping with a listen address
+  block:
+    - name: Allow the scraper on this host's address
+      ansible.builtin.include_role:
+        name: network.evpn_gateway.evpn_monitoring
+      vars:
+        monitoring:
+          listen_address: "{{ _evpn_monitoring_check_address }}"
+          allowed_sources: ["{{ _evpn_monitoring_check_scraper_ip }}/32"]
+
+    - name: Check the allowed scraper reaches both exporters
+      ansible.builtin.include_tasks: probe.yml
+      vars:
+        _probe_from: "{{ _evpn_monitoring_check_scraper }}"
+        _probe_address: "{{ _evpn_monitoring_check_address }}"
+        _probe_expect: true
+        _probe_what: allowed source
+
+    - name: Check this host still reaches its own exporters
+      ansible.builtin.include_tasks: probe.yml
+      vars:
+        _probe_from: "{{ inventory_hostname }}"
+        _probe_address: "{{ _evpn_monitoring_check_address }}"
+        _probe_expect: true
+        _probe_what: this host, allowed source
+
+    - name: Check a source outside the list is rejected
+      ansible.builtin.include_tasks: probe.yml
+      vars:
+        _probe_from: "{{ _evpn_monitoring_check_others | first }}"
+        _probe_address: "{{ _evpn_monitoring_check_address }}"
+        _probe_expect: false
+        _probe_what: source outside allowed_sources
+      when: _evpn_monitoring_check_others | length > 0
+
+    - name: Read whether the firewall is enabled at boot
+      ansible.builtin.command: systemctl is-enabled ega-metrics-firewall.service
+      register: _evpn_monitoring_check_fw_enabled
+      changed_when: false
+      failed_when: _evpn_monitoring_check_fw_enabled.stdout != 'enabled'
+
+    # The exporters require the firewall unit, so they must not run without it.
+    - name: Stop the firewall unit
+      ansible.builtin.systemd_service:
+        name: ega-metrics-firewall.service
+        state: stopped
+
+    - name: Read the exporter units
+      ansible.builtin.command: systemctl is-active frr-metrics.service node-exporter.service
+      register: _evpn_monitoring_check_without_fw
+      changed_when: false
+      failed_when: false
+
+    - name: Check the exporters stopped with the firewall
+      ansible.builtin.assert:
+        that:
+          - _evpn_monitoring_check_without_fw.stdout_lines == ['inactive', 'inactive']
+        fail_msg: "An exporter kept running without its firewall: {{ _evpn_monitoring_check_without_fw.stdout_lines }}"
+        quiet: true
+
+    - name: Bring the exporters back with the firewall
+      ansible.builtin.include_role:
+        name: network.evpn_gateway.evpn_monitoring
+      vars:
+        monitoring:
+          listen_address: "{{ _evpn_monitoring_check_address }}"
+          allowed_sources: ["{{ _evpn_monitoring_check_scraper_ip }}/32"]
+
+    - name: Check the allowed scraper reaches the exporters again
+      ansible.builtin.include_tasks: probe.yml
+      vars:
+        _probe_from: "{{ _evpn_monitoring_check_scraper }}"
+        _probe_address: "{{ _evpn_monitoring_check_address }}"
+        _probe_expect: true
+        _probe_what: firewall restored
+
+    # Every address, with the firewall as the only control.
+    - name: Listen on every address
+      ansible.builtin.include_role:
+        name: network.evpn_gateway.evpn_monitoring
+      vars:
+        monitoring:
+          listen_address: 0.0.0.0
+          allowed_sources: ["{{ _evpn_monitoring_check_scraper_ip }}/32"]
+
+    - name: Check the allowed scraper reaches both exporters on every address
+      ansible.builtin.include_tasks: probe.yml
+      vars:
+        _probe_from: "{{ _evpn_monitoring_check_scraper }}"
+        _probe_address: "{{ _evpn_monitoring_check_address }}"
+        _probe_expect: true
+        _probe_what: 0.0.0.0, allowed source
+
+    - name: Check a source outside the list is rejected on every address
+      ansible.builtin.include_tasks: probe.yml
+      vars:
+        _probe_from: "{{ _evpn_monitoring_check_others | first }}"
+        _probe_address: "{{ _evpn_monitoring_check_address }}"
+        _probe_expect: false
+        _probe_what: 0.0.0.0, source outside allowed_sources
+      when: _evpn_monitoring_check_others | length > 0
+
+    # A /24 around the scraper, so a remote source is allowed by the CIDR form alone (every host of the lane's
+    # management subnet is then in range, so this phase only checks acceptance).
+    - name: Allow the scraper's /24
+      ansible.builtin.include_role:
+        name: network.evpn_gateway.evpn_monitoring
+      vars:
+        monitoring:
+          listen_address: "{{ _evpn_monitoring_check_address }}"
+          allowed_sources: ["{{ (_evpn_monitoring_check_scraper_ip.split('.')[:3] + ['0']) | join('.') }}/24"]
+
+    - name: Check the scraper reaches both exporters through the CIDR
+      ansible.builtin.include_tasks: probe.yml
+      vars:
+        _probe_from: "{{ _evpn_monitoring_check_scraper }}"
+        _probe_address: "{{ _evpn_monitoring_check_address }}"
+        _probe_expect: true
+        _probe_what: CIDR containing the scraper
+
+    # A network no host is on, in the CIDR form.
+    - name: Replace the allowed sources with a network no host is on
+      ansible.builtin.include_role:
+        name: network.evpn_gateway.evpn_monitoring
+      vars:
+        monitoring:
+          listen_address: "{{ _evpn_monitoring_check_address }}"
+          allowed_sources: [192.0.2.0/24]
+
+    # The exporters must still answer, or the rejection below could be a stopped exporter.
+    - name: Check this host still reaches its own exporters with the other list
+      ansible.builtin.include_tasks: probe.yml
+      vars:
+        _probe_from: "{{ inventory_hostname }}"
+        _probe_address: "{{ _evpn_monitoring_check_address }}"
+        _probe_expect: true
+        _probe_what: this host, allowed list replaced
+
+    - name: Check the former scraper is now rejected
+      ansible.builtin.include_tasks: probe.yml
+      vars:
+        _probe_from: "{{ _evpn_monitoring_check_scraper }}"
+        _probe_address: "{{ _evpn_monitoring_check_address }}"
+        _probe_expect: false
+        _probe_what: allowed list replaced
+  always:
+    - name: Return to the default
+      ansible.builtin.include_role:
+        name: network.evpn_gateway.evpn_monitoring
+      vars:
+        monitoring: {}
+
+- name: Read the firewall table
+  ansible.builtin.command: nft list table inet ega_metrics
+  register: _evpn_monitoring_check_table
+  changed_when: false
+  failed_when: _evpn_monitoring_check_table.rc == 0
+
+- name: Check the default is loopback only and remote scraping is rejected again
+  ansible.builtin.include_tasks: probe.yml
+  vars:
+    _probe_from: "{{ _evpn_monitoring_check_scraper }}"
+    _probe_address: "{{ _evpn_monitoring_check_address }}"
+    _probe_expect: false
+    _probe_what: back to the default
+
+- name: Read the listeners
+  ansible.builtin.command: ss -Hltn 'sport = :7573 or sport = :9100'
+  register: _evpn_monitoring_check_listeners
+  changed_when: false
+  # node-exporter has just restarted, and the role waits for it too, so this settles at once.
+  until:
+    - _evpn_monitoring_check_listeners.stdout_lines | select('search', ' 127[.]0[.]0[.]1:7573 ') | list | length == 1
+    - _evpn_monitoring_check_listeners.stdout_lines | select('search', ' 127[.]0[.]0[.]1:9100 ') | list | length == 1
+    - _evpn_monitoring_check_listeners.stdout_lines | length == 2
+  retries: 6
+  delay: 5

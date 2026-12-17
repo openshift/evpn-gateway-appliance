@@ -70,6 +70,13 @@ stretches:
 monitoring:
   frr_exporter: true
   node_exporter: true
+  # Both exporters bind loopback by default. To scrape them from the monitoring stack, bind an address and
+  # list the sources that may reach ports 7573 and 9100; the exporters have no authentication, so the role
+  # loads a firewall that rejects every other source and refuses a non-loopback address without sources.
+  # An address belongs to one host: set it per host (host_vars, repeating this whole monitoring dict, as
+  # a dict replaces rather than merges), or use 0.0.0.0 here for every host.
+  # listen_address: 192.0.2.10
+  # allowed_sources: [198.51.100.7/32]
 
 # ── AWS admin-plane access (evpn_aws_infra role) ───────────────
 # evpn_aws_infra_admin_cidr: 203.0.113.4/32   # required by provision-aws.yml, no safe default (source-audit.md §1).

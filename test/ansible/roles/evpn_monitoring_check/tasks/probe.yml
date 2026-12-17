@@ -1,0 +1,36 @@
+---
+# Reach this host's exporters from _probe_from (a host of the play) at _probe_address, and assert each answers
+# (_probe_expect true) or is rejected (false). Inputs: _probe_from, _probe_address, _probe_expect, _probe_what.
+- name: "Reach the exporters from {{ _probe_from }}: {{ _probe_what }}"
+  ansible.builtin.uri:
+    url: "{{ item.scheme }}://{{ _probe_address }}:{{ item.port }}/metrics"
+    # frr-metrics' certificate is self-signed.
+    validate_certs: false
+    timeout: 5
+  delegate_to: "{{ _probe_from }}"
+  register: _evpn_monitoring_check_probe
+  failed_when: false
+  # An exporter that was just restarted may not listen yet.
+  until: not _probe_expect or (_evpn_monitoring_check_probe.status | default(-1)) == 200
+  retries: 6
+  delay: 5
+  loop:
+    - {scheme: https, port: 7573}
+    - {scheme: http, port: 9100}
+  loop_control:
+    label: "{{ item.port }}"
+
+- name: "Check the exporters are {{ _probe_expect | ternary('reachable', 'rejected') }} from {{ _probe_from }}: {{ _probe_what }}"
+  ansible.builtin.assert:
+    that:
+      - (item.status | default(-1)) == (_probe_expect | ternary(200, -1))
+      # The firewall rejects with a reset; a timeout would mean a drop, or a host that is gone. A port with no
+      # listener refuses the same way, so every rejection phase follows a probe that got a 200 from the same exporters.
+      - _probe_expect or (item.msg | default('')) is search('refused|reset')
+    fail_msg: >-
+      {{ _probe_from }} -> {{ _probe_address }}:{{ item.item.port }}: status {{ item.status | default('none') }},
+      wanted {{ _probe_expect | ternary('200', 'a rejected connection') }} ({{ _probe_what }}): {{ item.msg | default('') }}
+    quiet: true
+  loop: "{{ _evpn_monitoring_check_probe.results }}"
+  loop_control:
+    label: "{{ item.item.port }}"
