@@ -12,6 +12,8 @@ all:
       type: "{{ _transport | default('direct-connect') }}"
       onprem_ip: "{{ _onprem_ip | default('10.44.44.1') }}"
       cloud_ip: 10.44.44.2
+      next_hop: 10.99.0.1
+    evpn_onprem_appliance_dx_telemetry: false
     _valid_bgp: {onprem_asn: 65044, infra_asn: 65100, workload_asn: 65200}
     bgp: "{{ _valid_bgp }}"
     _valid_stretches:

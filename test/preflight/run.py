@@ -57,7 +57,6 @@ CASES = [
     # 0, the role default, means the operator did not declare it.
     ("undeclared MTU (0)", "play.yml", vars_(ttype="wireguard", evpn_preflight_workload_mtu=0, **ACK), "Set evpn_preflight_workload_mtu"),
     ("second host over the budget", "play.yml", vars_(ttype="ipsec", second_workload_mtu=1389, **ACK), "budget of"),
-    ("direct-connect defers transport checks", "play.yml", vars_(ttype="direct-connect", evpn_preflight_workload_mtu=0), None),
     # Provisioning runs the preflight on localhost, which may not see per-appliance addresses.
     ("provisioning on localhost", "play.yml", vars_(tunnel={"type": "wireguard"}, **ACK), None),
     # Unset, the MTU comes from the stretches' CUDNs, else the cluster's clusterNetworkMTU.
@@ -154,6 +153,35 @@ def main():
         results.append(("IPsec multihoming lab passes read-only preflight",
                         rc != 0 or "Gathering Facts" in out or bool(re.search(r"changed=[1-9]", out)),
                         "success, no facts, changed=0", rc, out))
+        # A relay-only run must validate both members from inventory, before any target or AWS access.
+        for name, extra, want in (
+                ("DX pair in emulation", {}, None),
+                ("DX pair with AWS telemetry", {"evpn_onprem_appliance_dx_telemetry": True}, "DX multihoming with AWS telemetry is not yet qualified"),
+                ("DX pair outside shared network", {"second_vtep": "10.55.55.5"}, "Every DX appliance"),
+                ("DX pair overrides shared network", {"second_network": "10.44.44.0/25"}, "Every DX appliance"),
+                ("DX pair duplicates VTEP", {"second_vtep": "10.44.44.1"}, "distinct addresses and ASNs"),
+                ("DX pair missing next hop", {"second_next_hop": ""}, "Every DX appliance"),
+                ("DX pair next hop in VTEP network", {"second_next_hop": "10.44.44.2"}, "Every DX appliance")):
+            rc, out = play(tmp, os.path.join(ANSIBLE, "playbooks", "preflight.yml"), vars_(**extra),
+                           "--limit", "relay", inventory=os.path.join(HERE, "dx-pair.yml"))
+            results.append((name, bad(rc, out, want), want, rc, out))
+        os.symlink(os.path.abspath(__file__), os.path.join(tmp, "ip"))
+        os.symlink(os.path.abspath(__file__), os.path.join(tmp, "cat"))
+        for name, extra, want in (
+                ("DX uplink probes the connected next hop before VTEP creation", {}, None),
+                ("DX uplink remains stable after FRR installs relay routes", {"uplink_route": [{"dev": "eth2", "prefsrc": "10.99.0.2"}]}, None),
+                ("DX uplink rejects indirect next hop", {"uplink_route": [{"dev": "eth2", "gateway": "10.99.0.9"}]}, "Direct Connect needs tunnel.next_hop"),
+                ("DX uplink rejects local next hop", {"uplink_route": [{"type": "local", "dev": "eth2"}]}, "Direct Connect needs tunnel.next_hop"),
+                ("DX uplink rejects management default", {"uplink_route": [{"dev": "eth0", "gateway": "172.20.20.1"}]}, "Direct Connect needs tunnel.next_hop"),
+                ("DX uplink rejects access trunk", {"uplink_route": [{"dev": "eth1"}]}, "Direct Connect needs tunnel.next_hop")):
+            rc, out = play(tmp, "uplink.yml", vars_(**extra), inventory=os.path.join(HERE, "dx-pair.yml"))
+            results.append((name, bad(rc, out, want), want, rc, out))
+        rc, out = play(tmp, "uplink.yml", vars_(tunnel={"type": "wireguard", "cloud_ip": "10.44.44.2", "onprem_ip": "10.44.44.1", "port": 51820}),
+                       inventory=os.path.join(HERE, "dx-pair.yml"))
+        results.append(("WireGuard keeps its source-bound peer lookup", bad(rc, out, None), None, rc, out))
+        rc, out = play(tmp, "render-multihoming.yml", vars_(ansible_connection="local"),
+                       inventory=os.path.join(HERE, "../e2e/inventory/multihoming/hosts.yml"))
+        results.append(("render the converted multihoming lab", bad(rc, out, None), None, rc, out))
         # After input validation, one host's preflight failure stops deployment for every host.
         rc, out = play(tmp, os.path.join(ANSIBLE, "playbooks", "deploy.yml"),
                        vars_(tunnel={"type": "ipsec", "onprem_ip": "10.44.44.1"}, second_workload_mtu=1389, **ACK))
@@ -218,6 +246,28 @@ def main():
     return 1 if failed else 0
 
 
+def fake_ip(argv):
+    """DX probes the connected next hop, without binding the uncreated dummy VTEP."""
+    if argv[:5] == ["-N", "-j", "route", "show", "root"]:
+        print("[]")
+        return 0
+    expected = ["-j", "route", "get", os.environ["FAKE_UPLINK_TARGET"]]
+    if os.environ.get("FAKE_UPLINK_SOURCE"):
+        expected += ["from", os.environ["FAKE_UPLINK_SOURCE"]]
+    if argv != expected:
+        sys.exit("fake ip: unexpected probe: %s" % " ".join(argv))
+    print(os.environ["FAKE_UPLINK_ROUTE"])
+    return 0
+
+
+def fake_cat(argv):
+    """Return the test uplink MTU for the read-only DX preflight."""
+    if len(argv) == 1 and argv[0].startswith("/sys/class/net/") and argv[0].endswith("/mtu"):
+        print(8500)
+        return 0
+    os.execv("/bin/cat", ["cat", *argv])
+
+
 def fake_aws(argv):
     """An AWS CLI that must not be reached: it records the call and fails."""
     with open(os.path.join(os.path.dirname(sys.argv[0]), "aws.calls"), "a") as f:
@@ -227,4 +277,5 @@ def fake_aws(argv):
 
 if __name__ == "__main__":
     NAME = os.path.basename(sys.argv[0])
-    sys.exit(fake_ping(sys.argv[1:]) if NAME == "ping" else fake_aws(sys.argv[1:]) if NAME == "aws" else main())
+    sys.exit(fake_ping(sys.argv[1:]) if NAME == "ping" else fake_aws(sys.argv[1:]) if NAME == "aws"
+             else fake_ip(sys.argv[1:]) if NAME == "ip" else fake_cat(sys.argv[1:]) if NAME == "cat" else main())

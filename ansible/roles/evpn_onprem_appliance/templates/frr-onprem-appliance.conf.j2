@@ -26,7 +26,7 @@ exit
 !
 {% endfor %}
 {% endif %}
-{% set evpn_peer = hostvars[infra_relay_host].private_ip if tunnel.type == 'ipsec' else tunnel.cloud_ip %}
+{% set evpn_peer = _evpn_onprem_appliance_evpn_peer %}
 {% if tunnel.type == 'ipsec' %}
 ip prefix-list EGA-AWS-OUT seq 5 permit {{ tunnel.network_cidr | default('10.44.44.0/24') }}
 ip prefix-list EGA-AWS-IN seq 5 permit {{ infra_vpc_cidr | default('10.100.0.0/16') }}
@@ -57,8 +57,8 @@ router bgp {{ bgp.onprem_asn }}
 {% if _evpn_onprem_appliance_multihoming %}
  neighbor {{ evpn_peer }} bfd
 {% endif %}
-{% if tunnel.type == 'ipsec' %}
- neighbor {{ evpn_peer }} ebgp-multihop 4
+{% if tunnel.type != 'wireguard' %}
+ neighbor {{ evpn_peer }} ebgp-multihop {{ 255 if tunnel.type == 'direct-connect' else 4 }}
  neighbor {{ evpn_peer }} update-source {{ tunnel.onprem_ip }}
 {% endif %}
  !
@@ -71,7 +71,7 @@ router bgp {{ bgp.onprem_asn }}
   neighbor {{ t.aws_inside_ip }} prefix-list EGA-AWS-IN in
   neighbor {{ t.aws_inside_ip }} soft-reconfiguration inbound
 {% endfor %}
-{% else %}
+{% elif tunnel.type == 'wireguard' %}
   neighbor {{ evpn_peer }} activate
   neighbor {{ evpn_peer }} soft-reconfiguration inbound
 {% endif %}
@@ -97,5 +97,11 @@ router bgp {{ bgp.onprem_asn }}
 exit
 !
 ip route {{ tunnel.network_cidr | default('10.44.44.0/24') }} blackhole
+{% if tunnel.type == 'direct-connect' %}
+! FRR owns the routes to the VPCs; see the role README (AWS Direct Connect).
+{% set uplink = _evpn_onprem_appliance_uplinks | first %}
+ip route {{ infra_vpc_cidr | default('10.100.0.0/16') }} {{ tunnel.next_hop }} {{ uplink }} onlink
+ip route {{ workload_vpc_cidr | default('10.200.0.0/16') }} {{ tunnel.next_hop }} {{ uplink }} onlink
+{% endif %}
 !
 end

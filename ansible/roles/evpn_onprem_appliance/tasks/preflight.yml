@@ -8,8 +8,8 @@
         _evpn_onprem_appliance_uplinks: [ipsec1, ipsec2]
       when: tunnel.type == 'ipsec'
 
-    - name: Discover the routed uplink for other transports
-      when: tunnel.type != 'ipsec'
+    - name: Discover the routed uplink for WireGuard
+      when: tunnel.type == 'wireguard'
       block:
         - name: Discover the EVPN underlay route before applying network changes
           ansible.builtin.command:
@@ -34,3 +34,76 @@
         - name: Remember the discovered EVPN uplink
           ansible.builtin.set_fact:
             _evpn_onprem_appliance_uplinks: "{{ [(_evpn_onprem_appliance_underlay_route.stdout | from_json | first).dev] }}"
+
+# Direct Connect: FRR owns the routes to the VPCs (see the evpn_onprem_appliance README).
+- name: Check the Direct Connect underlay before deployment
+  become: false
+  when: tunnel.type == 'direct-connect'
+  vars:
+    # Resolve the connected next hop before the dummy VTEP and FRR routes exist.
+    _evpn_onprem_appliance_dx_get: "{{ (_evpn_onprem_appliance_dx_nh_get.stdout | default('[{}]', true) | from_json)[0] }}"
+  block:
+    - name: "PREFLIGHT [onprem]: Look up tunnel.next_hop"
+      ansible.builtin.command: ip -j route get {{ tunnel.next_hop }}
+      register: _evpn_onprem_appliance_dx_nh_get
+      changed_when: false
+      check_mode: false
+      failed_when: false
+
+    - name: "PREFLIGHT [onprem]: Require a route to tunnel.next_hop"
+      ansible.builtin.assert:
+        that:
+          - _evpn_onprem_appliance_dx_nh_get.rc == 0
+        fail_msg: >-
+          ip route get {{ tunnel.next_hop }} failed (rc {{ _evpn_onprem_appliance_dx_nh_get.rc }}):
+          {{ _evpn_onprem_appliance_dx_nh_get.stderr | default('') }}
+
+    - name: "PREFLIGHT [onprem]: Read the uplink MTU"
+      ansible.builtin.command: cat /sys/class/net/{{ _evpn_onprem_appliance_dx_get.dev }}/mtu
+      register: _evpn_onprem_appliance_dx_mtu
+      changed_when: false
+      check_mode: false
+      when: _evpn_onprem_appliance_dx_get.dev is defined
+
+    # More specific routes count too, and every protocol zebra did not install (-N: numeric).
+    - name: "PREFLIGHT [onprem]: Find routes within the VPC CIDRs"
+      ansible.builtin.command: ip -N -j route show root {{ item }}
+      register: _evpn_onprem_appliance_dx_vpc_routes
+      changed_when: false
+      check_mode: false
+      loop:
+        - "{{ infra_vpc_cidr | default('10.100.0.0/16') }}"
+        - "{{ workload_vpc_cidr | default('10.200.0.0/16') }}"
+
+    # 1550 bytes carry VXLAN with a 1500-byte workload IP MTU (50 bytes of IPv4 VXLAN).
+    - name: "PREFLIGHT [onprem]: Require a directly connected 1550-byte uplink and only FRR routes to the VPCs"
+      ansible.builtin.assert:
+        that:
+          # A unicast host: not one of the appliance's own addresses or the subnet's broadcast address.
+          - _evpn_onprem_appliance_dx_get.type | default('unicast') == 'unicast'
+          - _evpn_onprem_appliance_dx_get.gateway is not defined
+          # nmstate enslaves the trunk to trunk-br, which would drop the uplink's address.
+          - _evpn_onprem_appliance_dx_get.dev | default('') not in ['lo', trunk_interface, _evpn_onprem_appliance_trunk_port, 'trunk-br']
+          # nmstate reparents trunk.<vlan> onto trunk-br and a stretch's br-vni bridge.
+          - _evpn_onprem_appliance_dx_get.dev | default('') is not match('br-vni|trunk\\.')
+          - _evpn_onprem_appliance_dx_mtu.stdout | default(0) | int >= 1550
+          - _evpn_onprem_appliance_dx_foreign_routes | length == 0
+        fail_msg: >-
+          Direct Connect needs tunnel.next_hop {{ tunnel.next_hop }} to be another host on a directly connected uplink
+          (not the trunk), reached over it without a gateway, with an MTU of at least 1550 (route get:
+          {{ _evpn_onprem_appliance_dx_get }}; MTU {{ _evpn_onprem_appliance_dx_mtu.stdout | default('unknown') }}), and no
+          routes within the VPC CIDRs except FRR's (found: {{ _evpn_onprem_appliance_dx_foreign_routes }}). When switching from
+          another transport, run teardown.yml first.
+      vars:
+        # FRR's static routes are protocol 196 (Direct Connect peers no IPv4 unicast BGP); ip omits boot's.
+        _evpn_onprem_appliance_dx_foreign_routes: >-
+          {%- set found = [] -%}
+          {%- for r in _evpn_onprem_appliance_dx_vpc_routes.results | map(attribute='stdout') | map('from_json') | flatten
+                if r.protocol | default('boot') | string != '196' -%}
+          {%- set _ = found.append(r.dst ~ ' proto ' ~ r.protocol | default('boot')) -%}
+          {%- endfor -%}
+          {{ found }}
+
+    - name: Remember the directly connected EVPN uplink
+      ansible.builtin.set_fact:
+        _evpn_onprem_appliance_uplinks: "{{ [_evpn_onprem_appliance_dx_get.dev] }}"

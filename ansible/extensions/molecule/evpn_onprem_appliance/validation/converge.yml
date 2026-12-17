@@ -18,6 +18,7 @@
         type: direct-connect
         onprem_ip: 10.44.44.1
         cloud_ip: 10.44.44.2
+        next_hop: 10.99.0.1
         network_cidr: 10.44.44.0/24
         mtu_mode: safe
       bgp:
@@ -151,7 +152,11 @@
       - description: an on-prem tunnel address carrying a prefix
         expect: tunnel.onprem_ip must be a plain IPv4 address
         vars:
-          tunnel: {type: direct-connect, onprem_ip: 10.44.44.1/24, cloud_ip: 10.44.44.2}
+          tunnel: {type: direct-connect, onprem_ip: 10.44.44.1/24, next_hop: 10.99.0.1}
+      - description: a Direct Connect next hop carrying a prefix
+        expect: tunnel.next_hop must be a plain IPv4 address
+        vars:
+          tunnel: {type: direct-connect, onprem_ip: 10.44.44.1, next_hop: 10.99.0.1/30}
       - description: a WireGuard cloud tunnel address carrying a prefix
         expect: tunnel.cloud_ip must be a plain IPv4 address different from tunnel.onprem_ip
         vars:
@@ -163,14 +168,14 @@
       - description: a tunnel CIDR with host bits set
         expect: canonical IPv4 network
         vars:
-          tunnel: {type: direct-connect, onprem_ip: 10.44.44.1, cloud_ip: 10.44.44.2, network_cidr: 10.44.44.1/24}
+          tunnel: {type: direct-connect, onprem_ip: 10.44.44.1, next_hop: 10.99.0.1, network_cidr: 10.44.44.1/24}
       - description: a tunnel address outside the tunnel network CIDR
         expect: must belong to tunnel.network_cidr
         vars:
           tunnel:
             type: direct-connect
             onprem_ip: 10.99.99.1
-            cloud_ip: 10.44.44.2
+            next_hop: 10.99.0.1
             network_cidr: 10.44.44.0/24
       - description: a WireGuard cloud address outside the tunnel network CIDR
         expect: must belong to tunnel.network_cidr
@@ -200,7 +205,7 @@
         stretches:
           - {vlan: 100, name: production, subnet: 10.42.1.0/24, onprem_gateway: 10.42.1.1}
         bgp: {onprem_asn: 65044, infra_asn: 65100, workload_asn: 65200}
-        tunnel: {type: direct-connect, onprem_ip: 10.44.44.1, cloud_ip: 10.44.44.2}
+        tunnel: {type: direct-connect, onprem_ip: 10.44.44.1, next_hop: 10.99.0.1}
 
     - name: Accept WireGuard defaults and ignore the unused cloud gateway
       ansible.builtin.include_role:

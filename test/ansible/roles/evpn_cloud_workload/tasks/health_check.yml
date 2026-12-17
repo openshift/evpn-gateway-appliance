@@ -31,3 +31,36 @@
   loop: "{{ stretches }}"
   loop_control:
     label: "{{ item.cloud_gateway }} → {{ item.onprem_gateway }}"
+
+# Echo replies leave with DF clear, so the appliance's ping (evpn_onprem_appliance's health_check_dx.yml) proves only the
+# forward path: probe the return path to every appliance's VTEP the same way, as the relay does,
+# 1522 bytes of ICMP payload + 28 bytes of headers. Wait for the first reply, then require one
+# fresh batch with no loss.
+- name: Check the Direct Connect return path
+  when: tunnel.type == 'direct-connect'
+  vars:
+    # Without appliance inventory, the configured tunnel.onprem_ip, as for a standalone relay.
+    _evpn_cloud_workload_dx_onprem_ips: >-
+      {{ (groups.get('onprem_appliances', []) | map('extract', hostvars)
+          | map(attribute='tunnel', default=tunnel) | map(attribute='onprem_ip') | unique | list)
+         or [tunnel.onprem_ip] }}
+  block:
+    - name: "HEALTH [workload]: Wait for the Direct Connect return path"
+      ansible.builtin.command: ping -c 1 -W 2 -I {{ private_ip }} -M do -s 1522 {{ item }}
+      loop: "{{ _evpn_cloud_workload_dx_onprem_ips }}"
+      changed_when: false
+      check_mode: false
+      register: _evpn_cloud_workload_dx_return_wait
+      until: _evpn_cloud_workload_dx_return_wait.rc == 0
+      retries: 6
+      delay: 5
+
+    - name: "HEALTH [workload]: Direct Connect return path carries 1550-byte packets"
+      ansible.builtin.command: ping -c 3 -W 2 -I {{ private_ip }} -M do -s 1522 {{ item }}
+      loop: "{{ _evpn_cloud_workload_dx_onprem_ips }}"
+      environment:
+        LC_ALL: C
+      changed_when: false
+      check_mode: false
+      register: _evpn_cloud_workload_dx_return_ping
+      failed_when: _evpn_cloud_workload_dx_return_ping.rc != 0 or ' 0% packet loss' not in _evpn_cloud_workload_dx_return_ping.stdout

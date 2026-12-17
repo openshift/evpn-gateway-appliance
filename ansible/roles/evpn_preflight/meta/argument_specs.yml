@@ -6,24 +6,52 @@ argument_specs:
       - Run by provision-aws.yml before it creates anything, and by playbooks/preflight.yml after importing validate_inputs.yml.
       - This controller-compatible role does not require the appliance deployment inputs.
     options:
-      # Provisioning runs this on localhost, where per-appliance addresses (host_vars) are undefined.
+      evpn_onprem_appliance_dx_telemetry:
+        type: bool
+        description: AWS DX checks; a multihoming pair requires false and is restricted to emulation.
+      # Provisioning runs this on localhost, where per-appliance addresses (host_vars) are undefined,
+      # so direct-connect needs onprem_ip and next_hop at group level; host_vars may override them.
       tunnel:
         type: dict
         required: true
-        description: Transport configuration; the preflight checks only its type.
+        required_if:
+          - [type, direct-connect, [onprem_ip, next_hop]]
+        description: Transport configuration; the preflight checks its type and, for direct-connect, its addresses.
         options:
           type:
             type: str
             required: true
             choices: [wireguard, ipsec, direct-connect]
+            description: Transport type.
+          cloud_ip: {type: str, description: WireGuard relay address.}
+          onprem_ip:
+            type: str
+            description: For direct-connect, the VTEP address, which must lie inside network_cidr.
+          port: {type: int, description: WireGuard listen port.}
+          network_cidr:
+            type: str
+            description: For direct-connect, must lie outside the VPC CIDRs.
+          next_hop:
+            type: str
             description: >-
-              Transport type. The read-only preflight does not check Direct Connect yet.
-              Common post-deploy health checks still run.
-          cloud_ip: {type: str, description: Not checked by the preflight.}
-          onprem_ip: {type: str, description: Not checked by the preflight.}
-          port: {type: int, description: Not checked by the preflight.}
-          network_cidr: {type: str, description: Not checked by the preflight.}
-          mtu_mode: {type: str, choices: [safe, unsafe], description: Not checked by the preflight.}
+              Direct Connect only; the customer router's address on the appliance's uplink, outside network_cidr,
+              the VPC CIDRs and the stretch subnets.
+          mtu_mode:
+            type: str
+            choices: [safe, unsafe]
+            description: The preflight requires safe for direct-connect.
+      stretches:
+        type: list
+        elements: dict
+        description: The VLAN stretches; for direct-connect, their IPv4 subnets must lie outside the VPC CIDRs and next_hop.
+      infra_vpc_cidr:
+        type: str
+        default: 10.100.0.0/16
+        description: CIDR of the infra VPC; for direct-connect, only FRR may route within it on the appliance.
+      workload_vpc_cidr:
+        type: str
+        default: 10.200.0.0/16
+        description: CIDR of the workload VPC; for direct-connect, only FRR may route within it on the appliance.
       evpn_preflight_accept_internet_mode_limits:
         type: bool
         default: false

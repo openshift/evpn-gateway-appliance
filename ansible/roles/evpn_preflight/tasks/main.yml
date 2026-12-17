@@ -16,9 +16,7 @@
 # its own mtu uses the cluster's clusterNetworkMTU, and so does a stretch with no CUDN yet. Per host, since
 # hosts can differ in their setting and stretches.
 - name: Discover the workload MTU from the cluster
-  when:
-    - tunnel.type in ['wireguard', 'ipsec']
-    - evpn_preflight_workload_mtu | int == 0
+  when: evpn_preflight_workload_mtu | int == 0
   delegate_to: localhost
   become: false
   block:
@@ -64,7 +62,6 @@
           Set evpn_preflight_workload_mtu to the workload (CUDN and on-premises VLAN) IP MTU.
 
 - name: "PREFLIGHT: Require the workload MTU to fit the transport"
-  when: tunnel.type in ['wireguard', 'ipsec']
   vars:
     _mtu: "{{ (evpn_preflight_workload_mtu | int) or (_evpn_preflight_discovered_mtu | default(0) | int) }}"
   ansible.builtin.assert:
@@ -75,3 +72,157 @@
       it must be from 576 (the CUDN API's minimum) to the {{ tunnel.type }} budget of
       {{ _evpn_preflight_workload_mtu_budget[tunnel.type] }} bytes (the transport's inner MTU minus 50 bytes of VXLAN).
       Lower the CUDNs' and on-premises VLANs' MTU to fit, and evpn_preflight_workload_mtu if set.
+
+- name: Check the Direct Connect inputs
+  when: tunnel.type == 'direct-connect'
+  vars:
+    _evpn_preflight_dx_cidr: "{{ (hostvars['localhost'].tunnel | default(tunnel)).network_cidr | default('10.44.44.0/24') }}"
+    _evpn_preflight_dx_infra: "{{ infra_vpc_cidr | default('10.100.0.0/16') }}"
+    _evpn_preflight_dx_workload: "{{ workload_vpc_cidr | default('10.200.0.0/16') }}"
+    # IPv4 only: network_in_network matches across families.
+    _evpn_preflight_dx_stretch_subnets: >-
+      {{ stretches | default([], true) | selectattr('subnet', 'defined') | map(attribute='subnet') | ansible.utils.ipv4 }}
+  block:
+    # Check the whole inventory even on the controller or under --limit relay. Two hosts are
+    # the multihoming pair; the role validations enforce their distinct ASNs and Ethernet Segment.
+    - name: "PREFLIGHT: Limit Direct Connect to one appliance or a multihoming pair"
+      ansible.builtin.assert:
+        that:
+          - groups.get('onprem_appliances', []) | length <= 2
+          - >-
+            groups.get('onprem_appliances', []) | map('extract', hostvars)
+            | map(attribute='tunnel', default=tunnel) | map(attribute='onprem_ip')
+            | unique | length == groups.get('onprem_appliances', []) | length
+        fail_msg: Direct Connect requires one appliance or a multihoming pair with distinct VTEP addresses.
+
+    - name: "PREFLIGHT: Refuse DX multihoming with AWS telemetry"
+      ansible.builtin.assert:
+        that: groups.get('onprem_appliances', []) | length < 2 or evpn_onprem_appliance_dx_telemetry | default(true) is ansible.builtin.falsy(convert_bool=true)
+        fail_msg: >-
+          DX multihoming with AWS telemetry is not yet qualified. Use evpn_onprem_appliance_dx_telemetry false
+          only for emulation; dx_status currently checks the TGW route for one VTEP.
+
+    # network_in_network is false for a malformed network, which would pass the overlap checks below.
+    - name: "PREFLIGHT: Require the VPC CIDRs to be IPv4 networks"
+      ansible.builtin.assert:
+        that:
+          - _evpn_preflight_dx_infra | ansible.utils.ipv4('network/prefix') == _evpn_preflight_dx_infra
+          - _evpn_preflight_dx_workload | ansible.utils.ipv4('network/prefix') == _evpn_preflight_dx_workload
+        fail_msg: >-
+          infra_vpc_cidr and workload_vpc_cidr must be IPv4 networks in canonical form; found
+          {{ _evpn_preflight_dx_infra }} and {{ _evpn_preflight_dx_workload }}.
+
+    - name: "PREFLIGHT: Require disjoint Direct Connect VPCs"
+      ansible.builtin.assert:
+        that:
+          - not (_evpn_preflight_dx_infra | ansible.utils.network_in_network(_evpn_preflight_dx_workload))
+          - not (_evpn_preflight_dx_workload | ansible.utils.network_in_network(_evpn_preflight_dx_infra))
+        fail_msg: >-
+          infra_vpc_cidr {{ _evpn_preflight_dx_infra }} and workload_vpc_cidr {{ _evpn_preflight_dx_workload }}
+          must not overlap for the transit gateway to route both VPCs.
+
+    - name: "PREFLIGHT: Require safe MTU mode for Direct Connect"
+      ansible.builtin.assert:
+        that: tunnel.mtu_mode | default('safe') == 'safe'
+        fail_msg: >-
+          tunnel.type direct-connect requires tunnel.mtu_mode safe (8500-byte transit VIFs);
+          found {{ tunnel.mtu_mode | default('safe') }}.
+
+    # The AWS routes and security groups cover tunnel.network_cidr. AWS refuses a VPC route more specific
+    # than the VPC's local route, and a network_cidr holding a VPC CIDR lets the VTEP sit inside the VPC.
+    - name: "PREFLIGHT: Require the VTEP inside tunnel.network_cidr, outside the VPC CIDRs"
+      ansible.builtin.assert:
+        that:
+          - tunnel.onprem_ip | ansible.utils.ipv4('address') == tunnel.onprem_ip
+          - _evpn_preflight_dx_cidr | ansible.utils.ipv4('network/prefix') == _evpn_preflight_dx_cidr
+          - tunnel.onprem_ip | ansible.utils.ipv4(_evpn_preflight_dx_cidr) == tunnel.onprem_ip
+          - not (_evpn_preflight_dx_infra | ansible.utils.network_in_network(_evpn_preflight_dx_cidr))
+          - not (_evpn_preflight_dx_workload | ansible.utils.network_in_network(_evpn_preflight_dx_cidr))
+          - not (_evpn_preflight_dx_cidr | ansible.utils.network_in_network(_evpn_preflight_dx_infra))
+          - not (_evpn_preflight_dx_cidr | ansible.utils.network_in_network(_evpn_preflight_dx_workload))
+        fail_msg: >-
+          tunnel.onprem_ip must be a plain IPv4 address inside tunnel.network_cidr, an IPv4 network outside the VPC
+          CIDRs; found onprem_ip {{ tunnel.onprem_ip }}, network_cidr {{ _evpn_preflight_dx_cidr }}.
+
+    - name: "PREFLIGHT: Require tunnel.next_hop outside tunnel.network_cidr and the VPC CIDRs"
+      ansible.builtin.assert:
+        that:
+          - tunnel.next_hop | ansible.utils.ipv4('address') == tunnel.next_hop
+          - not (_evpn_preflight_dx_cidr | ansible.utils.network_in_network(tunnel.next_hop))
+          - not (_evpn_preflight_dx_infra | ansible.utils.network_in_network(tunnel.next_hop))
+          - not (_evpn_preflight_dx_workload | ansible.utils.network_in_network(tunnel.next_hop))
+          # Once its bridge exists, a stretch subnet holding next_hop would carry the VPC routes into the overlay.
+          - _evpn_preflight_dx_nh_stretches | length == 0
+        fail_msg: >-
+          tunnel.next_hop must be the customer router's IPv4 address on the appliance's uplink, outside
+          tunnel.network_cidr, the VPC CIDRs and the stretch subnets; found next_hop {{ tunnel.next_hop }}, network_cidr
+          {{ _evpn_preflight_dx_cidr }}, VPC CIDRs {{ _evpn_preflight_dx_infra }} and
+          {{ _evpn_preflight_dx_workload }}, stretch subnets {{ _evpn_preflight_dx_stretch_subnets }}.
+      vars:
+        _evpn_preflight_dx_nh_stretches: >-
+          {%- set found = [] -%}
+          {%- for s in _evpn_preflight_dx_stretch_subnets if s | ansible.utils.network_in_network(tunnel.next_hop) -%}
+          {%- set _ = found.append(s) -%}
+          {%- endfor -%}
+          {{ found }}
+
+    # The appliance's connected route for a stretch subnet inside a VPC CIDR would take that range from FRR's
+    # static route, and the next preflight would refuse it as a foreign route.
+    - name: "PREFLIGHT: Require the stretch subnets outside the VPC CIDRs"
+      ansible.builtin.assert:
+        that: _evpn_preflight_dx_stretch_overlaps | length == 0
+        fail_msg: >-
+          Stretch subnets must lie outside the VPC CIDRs {{ _evpn_preflight_dx_infra }} and
+          {{ _evpn_preflight_dx_workload }}; found {{ _evpn_preflight_dx_stretch_overlaps }}.
+      vars:
+        _evpn_preflight_dx_stretch_overlaps: >-
+          {%- set found = [] -%}
+          {%- for s in _evpn_preflight_dx_stretch_subnets -%}
+          {%- for c in [_evpn_preflight_dx_infra, _evpn_preflight_dx_workload]
+                if s | ansible.utils.network_in_network(c) or c | ansible.utils.network_in_network(s) -%}
+          {%- set _ = found.append(s) -%}
+          {%- endfor -%}
+          {%- endfor -%}
+          {{ found | unique }}
+
+    # AWS advertises the evpn_aws_infra VPC CIDRs, and FRR routes the shared ones.
+    - name: "PREFLIGHT: Require the AWS role's VPC CIDRs to match the shared ones"
+      ansible.builtin.assert:
+        that:
+          - evpn_aws_infra_infra_vpc_cidr | default(_evpn_preflight_dx_infra) == _evpn_preflight_dx_infra
+          - evpn_aws_infra_workload_vpc_cidr | default(_evpn_preflight_dx_workload) == _evpn_preflight_dx_workload
+        fail_msg: >-
+          evpn_aws_infra_infra_vpc_cidr and evpn_aws_infra_workload_vpc_cidr, when set, must equal infra_vpc_cidr and
+          workload_vpc_cidr; found evpn_aws_infra_infra_vpc_cidr
+          {{ evpn_aws_infra_infra_vpc_cidr | default(_evpn_preflight_dx_infra) }}, evpn_aws_infra_workload_vpc_cidr
+          {{ evpn_aws_infra_workload_vpc_cidr | default(_evpn_preflight_dx_workload) }}.
+
+    - name: "PREFLIGHT: Validate every DX appliance's VTEP network and next hop"
+      ansible.builtin.assert:
+        that:
+          - _evpn_preflight_peer_tunnel.type == 'direct-connect'
+          - _evpn_preflight_peer_tunnel.mtu_mode | default('safe') == 'safe'
+          - _evpn_preflight_peer_tunnel.network_cidr | default('10.44.44.0/24') == _evpn_preflight_dx_cidr
+          - _evpn_preflight_peer_tunnel.onprem_ip | ansible.utils.ipv4('address') == _evpn_preflight_peer_tunnel.onprem_ip
+          - _evpn_preflight_peer_tunnel.onprem_ip | ansible.utils.ipv4(_evpn_preflight_dx_cidr) == _evpn_preflight_peer_tunnel.onprem_ip
+          - _evpn_preflight_peer_tunnel.next_hop | default('') | ansible.utils.ipv4('address') == _evpn_preflight_peer_tunnel.next_hop | default('')
+          - not (_evpn_preflight_dx_cidr | ansible.utils.network_in_network(_evpn_preflight_peer_tunnel.next_hop))
+          - not (_evpn_preflight_dx_infra | ansible.utils.network_in_network(_evpn_preflight_peer_tunnel.next_hop))
+          - not (_evpn_preflight_dx_workload | ansible.utils.network_in_network(_evpn_preflight_peer_tunnel.next_hop))
+          - _evpn_preflight_peer_next_hop_stretches | length == 0
+        fail_msg: >-
+          Every DX appliance needs a distinct VTEP in the shared tunnel.network_cidr {{ _evpn_preflight_dx_cidr }},
+          safe MTU mode and its own valid tunnel.next_hop outside that network, the VPC CIDRs and its stretch subnets
+          (check {{ item }}).
+      vars:
+        _evpn_preflight_peer_tunnel: "{{ hostvars[item].tunnel | default(tunnel) }}"
+        _evpn_preflight_peer_next_hop_stretches: >-
+          {%- set found = [] -%}
+          {%- for subnet in hostvars[item].stretches | default([], true) | selectattr('subnet', 'defined')
+                | map(attribute='subnet') | ansible.utils.ipv4 -%}
+          {%- if subnet | ansible.utils.network_in_network(_evpn_preflight_peer_tunnel.next_hop | default('')) -%}
+          {%- set _ = found.append(subnet) -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ found }}
+      loop: "{{ groups.get('onprem_appliances', []) }}"
