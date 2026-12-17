@@ -7,6 +7,12 @@ security groups, and (via `tasks/teardown.yml`) tears it all down again.
 See [`meta/argument_specs.yml`](meta/argument_specs.yml) for the full input
 schema.
 
+Before allocating resources, provisioning runs a filtered, read-only EC2 instance lookup
+through the same controller SDK and region used later for ingress. This catches missing
+SDK dependencies and denied instance reads; it does not guarantee permission to change groups.
+
+Secured provisioning blocks IPsec pending per-session qualification. The upstream VPN design follows.
+
 ## AWS Site-to-Site VPN (`tunnel.type: ipsec`)
 
 Two appliances form one Ethernet Segment pair with distinct VTEP addresses and customer
@@ -97,7 +103,48 @@ evpn_aws_infra_admin_cidr: 203.0.113.4/32
 ```
 
 Set `evpn_aws_infra_allow_open_admin_cidr: true` only for a disposable lab —
-never in CI.
+never in CI. WireGuard ingress always needs the single IPv4 address of the
+on-prem peer as seen by the relay. Set `wireguard_peer_ip` in the shared inventory
+when it differs from the SSH source or the SSH CIDR is broader than a /32.
+
+New router security groups have no ingress until both instance addresses are
+known. The role then reconciles the complete ingress lists: SSH from the admin
+CIDR, BGP from the corresponding router, WireGuard from its peer on the relay,
+and VXLAN from the other VTEP (including packets transiting the relay).
+ICMP destination-unreachable, fragmentation-needed (type 3, code 4) is allowed
+from path routers so IPv4 Path MTU Discovery can work.
+
+To migrate an existing deployment, keep an independent console available and run
+only the `ingress` entry point on the control node. Use the same project name,
+region, transport and admin inputs as provisioning. This removes any additional
+ingress rules on the two dedicated groups; review the change using `--check --diff`
+first. Do not run the create workflow on existing resources.
+
+```yaml
+- hosts: localhost
+  connection: local
+  become: false
+  gather_facts: false
+  tasks:
+    - name: Reconcile the existing appliance security groups
+      ansible.builtin.include_role:
+        name: network.evpn_gateway.evpn_aws_infra
+        tasks_from: ingress
+      vars:
+        evpn_aws_infra_infra_router_id: "{{ infra_instance_id }}"
+        evpn_aws_infra_workload_router_id: "{{ workload_instance_id }}"
+```
+
+The role enumerates the ENIs that use either group and refuses to replace
+ingress unless only the two intended interfaces use them. It also verifies
+source/destination checking is disabled. For the WireGuard relay, arriving
+outer packets from on-prem use the WireGuard rule; returning VXLAN from the
+workload VTEP arrives on the relay's ENI before it is encrypted. The workload
+ENI sees VXLAN sourced from the on-prem tunnel address. The relay group admits BGP and VXLAN only from the resolved workload VTEP addresses.
+The workload EC2 group gets fabric rules only if its private IP is in that set.
+This role does not modify security groups owned by OpenShift. Reconcile the appliance groups
+after changing the inventory or the discovered nodes. Existing egress rules
+must permit these flows and are preserved.
 
 ## Inputs and returned facts
 

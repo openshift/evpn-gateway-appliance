@@ -1,0 +1,62 @@
+---
+- name: Reserve one credential handoff for one managed gateway
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Require one inventory hostname with direct management access
+      ansible.builtin.assert:
+        that:
+          - not ansible_check_mode
+          - ansible_limit is not defined
+          - evpn_ssh_credential_program is not defined or evpn_ssh_credential_program is match('^/')
+          - groups.get('ega_reserved_rotation_gateway', []) | length == 0
+          - evpn_rotation_gateway is defined
+          - evpn_rotation_gateway is match('^[a-zA-Z0-9][a-zA-Z0-9_.-]*\Z')
+          - evpn_rotation_gateway in (groups.get('cloud_infra', []) + groups.get('cloud_workload', []) + groups.get('onprem_appliances', []))
+          - hostvars[evpn_rotation_gateway].ansible_connection | default('ssh') in ['ssh', 'ansible.builtin.ssh', 'smart']
+        fail_msg: Supply one directly reachable inventory hostname in evpn_rotation_gateway. Do not use --limit or --check for a credential handoff.
+
+    - name: Select the controller credential broker
+      ansible.builtin.set_fact:
+        _evpn_rotation_broker: >-
+          {{ [evpn_ssh_credential_program] if evpn_ssh_credential_program is defined
+             else ['/usr/bin/python3', playbook_dir ~ '/files/ega-ssh-credential.py'] }}
+
+    - name: Reserve or resume the pending key versions
+      ansible.builtin.command:
+        argv: "{{ _evpn_rotation_broker + ['prepare', evpn_rotation_gateway] }}"
+        expand_argument_vars: false
+      register: _evpn_rotation_prepared
+      changed_when: (_evpn_rotation_prepared.stdout | from_json).created is true
+      no_log: true
+
+    - name: Read the reserved version and public-key paths
+      ansible.builtin.set_fact:
+        _evpn_rotation_handoff: "{{ _evpn_rotation_prepared.stdout | from_json }}"
+      no_log: true
+
+    - name: Require a bounded credential version identifier
+      ansible.builtin.assert:
+        that:
+          - _evpn_rotation_handoff.version is string
+          - _evpn_rotation_handoff.version is match('^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}\Z')
+
+    - name: Add only the reserved gateway to the rotation batch
+      ansible.builtin.add_host:
+        name: "{{ evpn_rotation_gateway }}"
+        groups: ega_reserved_rotation_gateway
+        evpn_ssh_retiring_public_key_file: "{{ _evpn_rotation_handoff.retiring_public_key_file }}"
+        evpn_ssh_replacement_public_key_file: "{{ _evpn_rotation_handoff.replacement_public_key_file }}"
+
+- name: Rotate the authorized key for the reserved gateway
+  ansible.builtin.import_playbook: rotate-ssh-key.yml
+  vars:
+    evpn_ssh_rotation_target: ega_reserved_rotation_gateway
+    evpn_ssh_managed_rotation: true
+    ansible_ssh_args: >-
+      -F {{ (playbook_dir ~ '/files/rotation-ssh.conf') | quote }}
+      -i {{ evpn_ssh_replacement_public_key_file | quote }}
+      -i {{ evpn_ssh_retiring_public_key_file | quote }}

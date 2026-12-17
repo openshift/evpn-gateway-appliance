@@ -1,0 +1,44 @@
+table inet ega_ingress
+flush table inet ega_ingress
+table inet ega_ingress {
+    chain input {
+        type filter hook input priority -10; policy accept;
+        iifname "lo" accept
+{% if evpn_ingress_node != 'relay' %}
+{% for s in stretches %}
+        iifname "br-vni{{ 10000 + s.vlan | int }}" ip daddr {{ s.onprem_gateway if evpn_ingress_node == 'onprem' else s.cloud_gateway }} icmp type echo-request accept
+{% endfor %}
+        iifname "br-vni*" ct direction reply ct state established,related accept
+        iifname "br-vni*" drop
+        iifname "vxlan*" drop
+{% if evpn_ingress_node == 'onprem' %}
+        iifname "trunk-br" drop
+        iifname "trunk.*" drop
+{% endif %}
+{% endif %}
+{% if evpn_ingress_node == 'relay' %}
+        iifname "wg0" ip saddr {{ tunnel.onprem_ip }} ip daddr {{ tunnel.cloud_ip }} tcp dport 179 accept
+{% for workload_ip in _evpn_cloud_infra_workload_ips %}
+        iifname != "wg0" ip saddr {{ workload_ip }} ip daddr {{ _evpn_ingress_relay }} tcp dport 179 accept
+{% endfor %}
+        iifname != "wg0" ip saddr {{ _evpn_ingress_wireguard_peer }} udp dport {{ tunnel.port | int }} accept
+        udp dport {{ tunnel.port | int }} drop
+{% elif evpn_ingress_node == 'workload' %}
+        ip saddr {{ _evpn_ingress_relay }} ip daddr {{ private_ip }} tcp dport 179 accept
+        ip saddr {{ tunnel.onprem_ip }} ip daddr {{ private_ip }} udp dport 4789 accept
+{% else %}
+        iifname "wg0" ip saddr {{ tunnel.cloud_ip }} ip daddr {{ tunnel.onprem_ip }} tcp dport 179 accept
+{% for workload_ip in _evpn_cloud_infra_workload_ips %}
+        iifname "wg0" ip saddr {{ workload_ip }} ip daddr {{ tunnel.onprem_ip }} udp dport 4789 accept
+{% endfor %}
+{% endif %}
+        tcp dport { 179, 2600-2620, 7573, 9100, 9342 } drop
+        udp dport { 3784, 3785, 4784, 4789 } drop
+{% if _evpn_ingress_ssh_sources %}
+{% for cidr in _evpn_ingress_ssh_sources %}
+        {{ 'ip6' if ':' in cidr else 'ip' }} saddr {{ cidr }} tcp dport {{ evpn_ingress_ssh_port | int }} accept
+{% endfor %}
+        tcp dport {{ evpn_ingress_ssh_port | int }} drop
+{% endif %}
+    }
+}

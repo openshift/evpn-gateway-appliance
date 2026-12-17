@@ -53,6 +53,9 @@ router bgp {{ bgp.onprem_asn }}
 {% endif %}
 {% for evpn_peer in _evpn_onprem_appliance_relay_peers %}
  neighbor {{ evpn_peer }} remote-as {{ bgp.infra_asn }}
+{% if bgp.tcp_md5_keys is defined %}
+ neighbor {{ evpn_peer }} password {{ bgp.tcp_md5_keys[tunnel.onprem_ip] }}
+{% endif %}
  neighbor {{ evpn_peer }} description infra-relay
 {% if _evpn_onprem_appliance_multihoming or _evpn_onprem_appliance_relay_peers | length == 2 %}
  neighbor {{ evpn_peer }} bfd

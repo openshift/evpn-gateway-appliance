@@ -65,3 +65,21 @@ Success is this line.
 ```text
 rootless payload smoke passed for localhost/evpn-appliance-rhel10:ci
 ```
+
+## Validate FIPS mode on a booted appliance
+
+Build a local candidate with the [RHEL 10 Image Mode FIPS settings](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/html/using_image_mode_for_rhel_to_build_deploy_and_manage_operating_systems/enabling-the-fips-mode-while-building-a-bootc-image):
+
+```console
+make appliance-image ENABLE_FIPS=1 APPLIANCE_TAG=localhost/evpn-appliance-rhel10:fips-candidate
+```
+
+Install the candidate on a fresh disk using the RHEL procedure for your installer. Run the following command as root on the appliance after first boot, reboot, and upgrade:
+
+```console
+/usr/libexec/evpn-appliance/verify-fips
+```
+
+The command is read-only. It requires a booted image deployment, the `fips=1` kernel argument, an active kernel FIPS flag, and generated crypto policy files matching the selected `FIPS` policy. A missing check or a mismatch returns a nonzero exit status. Its success line includes the booted image digest and machine architecture.
+
+Use a candidate provisioned for FIPS from installation, before generating keys. The lab image build does not enable FIPS. Neither the CentOS smoke nor a container on a FIPS host qualifies a release. A passing host check does not establish that FRR, SSH, or the VPN works in FIPS mode. Repeat the [security acceptance checks](../docs/production-security.md) on the same candidate.

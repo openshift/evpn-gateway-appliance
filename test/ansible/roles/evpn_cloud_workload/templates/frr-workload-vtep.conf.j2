@@ -18,6 +18,9 @@ router bgp {{ bgp.workload_asn }}
 {% set onprem_hosts = groups.get('onprem_appliances', []) %}
 {% set onprem_asns = onprem_hosts | map('extract', hostvars, ['bgp', 'onprem_asn']) | list if onprem_hosts else [bgp.onprem_asn] %}
  neighbor {{ infra_host.private_ip }} remote-as {{ bgp.infra_asn }}
+{% if bgp.tcp_md5_keys is defined %}
+ neighbor {{ infra_host.private_ip }} password {{ bgp.tcp_md5_keys[private_ip] }}
+{% endif %}
  neighbor {{ infra_host.private_ip }} description infra-relay
  neighbor {{ infra_host.private_ip }} ebgp-multihop 4
  !

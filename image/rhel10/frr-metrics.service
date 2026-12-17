@@ -4,7 +4,7 @@ After=frr-container.service
 # FRR's unit recreates /run/frr on every start, so stop and start with FRR, even when it fails.
 # FRR's restarts would count against this unit's start limit, so turn the limit off.
 BindsTo=frr-container.service
-ConditionPathIsDirectory=/run/frr
+ConditionPathIsDirectory=/run/ega-frr/sockets
 StartLimitIntervalSec=0
 
 [Service]
@@ -25,7 +25,7 @@ ExecStart=/usr/bin/podman run --pull=never --name frr-metrics --rm --init \
     --ipc=container:frr \
     --read-only \
     --memory=256m \
-    -v /etc/frr:/etc/frr:ro -v /var/run/frr:/var/run/frr:ro \
+    -v /etc/frr:/etc/frr:ro -v /run/ega-frr/sockets:/var/run/frr:ro \
     --entrypoint /frr-metrics frr:embedded \
     --metrics-bind-address=127.0.0.1 --metrics-port=7573 --disable-metrics-auth
 ExecStop=-/usr/bin/podman stop --ignore frr-metrics

@@ -1,0 +1,31 @@
+---
+- name: Require the non-FIPS development transport before configuring BGP
+  ansible.builtin.assert:
+    that:
+      - tunnel.type | default('') == 'wireguard'
+      - ansible_facts.fips | default(none) is false
+    fail_msg: >-
+      These FRR roles require a WireGuard development inventory and a gathered non-FIPS host fact.
+      Production deployment is blocked until FIPS-compatible authentication is approved and
+      implemented for each EVPN and underlay session. Selecting IPsec or Direct Connect alone does not authenticate them.
+
+- name: Require BGP authentication unless the inventory explicitly permits a keyless lab
+  ansible.builtin.assert:
+    that:
+      - bgp.allow_unauthenticated_lab | default(false) is boolean
+      - (bgp.tcp_md5_keys is defined) != (bgp.allow_unauthenticated_lab | default(false))
+    fail_msg: >-
+      Supply bgp.tcp_md5_keys for this host's EVPN sessions, or set bgp.allow_unauthenticated_lab to true
+      only for an isolated lab. Do not combine keys with the lab exception.
+
+- name: Require a distinct valid TCP-MD5 key for each local BGP session
+  ansible.builtin.assert:
+    that:
+      - bgp.tcp_md5_keys is mapping
+      - bgp.tcp_md5_keys.keys() | difference(evpn_cloud_infra_bgp_sessions) | length == 0
+      - bgp.tcp_md5_keys[item] is defined and bgp.tcp_md5_keys[item] is string
+      - bgp.tcp_md5_keys[item] is match('[A-Za-z0-9_-]{16,80}\Z')
+      - bgp.tcp_md5_keys.values() | unique(case_sensitive=true) | length == bgp.tcp_md5_keys | length
+  loop: "{{ evpn_cloud_infra_bgp_sessions }}"
+  no_log: true
+  when: bgp.tcp_md5_keys is defined

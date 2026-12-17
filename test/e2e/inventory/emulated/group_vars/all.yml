@@ -22,6 +22,7 @@ workload_vpc_cidr: 10.200.0.0/16
 ocp_pod_network_cidr: 10.128.0.0/16
 
 bgp:
+  allow_unauthenticated_lab: true
   onprem_asn: 65044
   infra_asn: 65100
   workload_asn: 65200

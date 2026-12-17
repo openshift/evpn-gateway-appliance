@@ -1,0 +1,89 @@
+---
+- name: Validate the requested management and fabric inputs
+  ansible.builtin.import_tasks: validate_ingress.yml
+
+- name: Look up both existing routers
+  amazon.aws.ec2_instance_info:
+    region: "{{ evpn_aws_infra_aws_region }}"
+    instance_ids:
+      - "{{ evpn_aws_infra_infra_router_id }}"
+      - "{{ evpn_aws_infra_workload_router_id }}"
+  register: _evpn_aws_infra_routers
+
+- name: Identify the existing router interfaces
+  ansible.builtin.set_fact:
+    _evpn_aws_infra_relay: "{{ _evpn_aws_infra_routers.instances | selectattr('instance_id', 'equalto', evpn_aws_infra_infra_router_id) | first }}"
+    _evpn_aws_infra_workload: "{{ _evpn_aws_infra_routers.instances | selectattr('instance_id', 'equalto', evpn_aws_infra_workload_router_id) | first }}"
+
+- name: Require each router to use its own dedicated security group
+  ansible.builtin.assert:
+    that:
+      - _evpn_aws_infra_relay.security_groups | map(attribute='group_name') | list == [evpn_aws_infra_project_name ~ '-infra-router']
+      - _evpn_aws_infra_workload.security_groups | map(attribute='group_name') | list == [evpn_aws_infra_project_name ~ '-workload-router']
+      - not _evpn_aws_infra_relay.source_dest_check
+      - not _evpn_aws_infra_workload.source_dest_check
+      - _evpn_aws_infra_relay.network_interfaces | length == 1
+      - _evpn_aws_infra_workload.network_interfaces | length == 1
+    fail_msg: Verify the instance IDs, dedicated appliance security groups and disabled source/destination checking before reconciling ingress.
+
+- name: Find all interfaces using either security group
+  amazon.aws.ec2_eni_info:
+    region: "{{ evpn_aws_infra_aws_region }}"
+    filters:
+      group-id:
+        - "{{ _evpn_aws_infra_relay.security_groups[0].group_id }}"
+        - "{{ _evpn_aws_infra_workload.security_groups[0].group_id }}"
+  register: _evpn_aws_infra_group_interfaces
+
+- name: Refuse to purge ingress on shared security groups
+  ansible.builtin.assert:
+    that:
+      - >-
+        _evpn_aws_infra_group_interfaces.network_interfaces | map(attribute='network_interface_id') | sort ==
+        [_evpn_aws_infra_relay.network_interfaces[0].network_interface_id, _evpn_aws_infra_workload.network_interfaces[0].network_interface_id] | sort
+    fail_msg: Both groups must be used exclusively by the two router interfaces before replacing ingress rules.
+
+- name: Reconcile infra router ingress for management and fabric peers
+  # Admin-plane ingress scoped to evpn_aws_infra_admin_cidr, not 0.0.0.0/0 (source-audit.md §1).
+  amazon.aws.ec2_security_group:
+    region: "{{ evpn_aws_infra_aws_region }}"
+    vpc_id: "{{ _evpn_aws_infra_relay.vpc_id }}"
+    name: "{{ evpn_aws_infra_project_name }}-infra-router"
+    description: FRR router in Infra VPC
+    purge_rules: true
+    purge_rules_egress: false
+    rules_egress: []
+    rules: "{{ _evpn_aws_infra_relay_rules + _evpn_aws_infra_peer_rules }}"
+  vars:
+    _evpn_aws_infra_relay_rules:
+      - { proto: icmp, icmp_type: 3, icmp_code: 4, cidr_ip: 0.0.0.0/0 }
+      - { proto: tcp, ports: ["{{ evpn_ingress_ssh_port | default(22) }}"], cidr_ip: "{{ _evpn_aws_infra_admin_cidr }}" }
+      - { proto: udp, ports: ["{{ tunnel.port }}"], cidr_ip: "{{ _evpn_aws_infra_wireguard_peer_ip }}/32" }
+    _evpn_aws_infra_peer_rules: >-
+      {%- set rules = [] -%}
+      {%- for ip in _evpn_cloud_infra_workload_ips -%}
+      {%- for proto, port in [('tcp', 179), ('udp', 4789)] -%}
+      {%- set _ = rules.append({'proto': proto, 'ports': [port], 'cidr_ip': ip ~ '/32'}) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ rules }}
+
+- name: Reconcile workload router ingress for management and fabric peers
+  amazon.aws.ec2_security_group:
+    region: "{{ evpn_aws_infra_aws_region }}"
+    vpc_id: "{{ _evpn_aws_infra_workload.vpc_id }}"
+    name: "{{ evpn_aws_infra_project_name }}-workload-router"
+    description: FRR router in Workload VPC
+    purge_rules: true
+    purge_rules_egress: false
+    rules_egress: []
+    rules: >-
+      {{ _evpn_aws_infra_management_rules + (_evpn_aws_infra_fabric_rules
+         if _evpn_aws_infra_workload.private_ip_address in _evpn_cloud_infra_workload_ips else []) }}
+  vars:
+    _evpn_aws_infra_management_rules:
+      - { proto: icmp, icmp_type: 3, icmp_code: 4, cidr_ip: 0.0.0.0/0 }
+      - { proto: tcp, ports: ["{{ evpn_ingress_ssh_port | default(22) }}"], cidr_ip: "{{ _evpn_aws_infra_admin_cidr }}" }
+    _evpn_aws_infra_fabric_rules:
+      - { proto: tcp, ports: [179], cidr_ip: "{{ _evpn_aws_infra_relay.private_ip_address }}/32" }
+      - { proto: udp, ports: [4789], cidr_ip: "{{ tunnel.onprem_ip }}/32" }

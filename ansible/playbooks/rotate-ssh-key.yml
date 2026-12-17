@@ -1,0 +1,166 @@
+---
+- name: Rotate the management login key on each gateway
+  hosts: "{{ evpn_ssh_rotation_target | default('onprem_appliances:cloud_infra:cloud_workload') }}"
+  gather_facts: false
+  become: false
+  serial: 1
+  any_errors_fatal: true
+  vars:
+    rotation_retiring_key: "{{ lookup('ansible.builtin.file', evpn_ssh_retiring_public_key_file) }}"
+    rotation_replacement_key: "{{ lookup('ansible.builtin.file', evpn_ssh_replacement_public_key_file) }}"
+    rotation_key_format: '^(?:ssh-rsa|ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521))[ \t]+[A-Za-z0-9+/]+={0,2}(?:[ \t]+[^\r\n]*)?\Z'
+    rotation_retiring_blob: "{{ rotation_retiring_key.split()[1] | regex_escape }}"
+    rotation_replacement_blob: "{{ rotation_replacement_key.split()[1] | regex_escape }}"
+    rotation_retiring_pattern: '^[ \t]*{{ rotation_retiring_key.split()[0] }}[ \t]+{{ rotation_retiring_blob }}(?:[ \t]|$)'
+    rotation_replacement_pattern: '^[ \t]*{{ rotation_replacement_key.split()[0] }}[ \t]+{{ rotation_replacement_blob }}(?:[ \t]|$)'
+    rotation_keys_file: "{{ ansible_facts.user_dir }}/.ssh/authorized_keys"
+    rotation_lines: "{{ (rotation_authorized.content | b64decode).splitlines() | reject('match', '^\\s*#') | list }}"
+    rotation_old: "{{ rotation_lines | select('search', rotation_retiring_blob) | list }}"
+    rotation_new: "{{ rotation_lines | select('search', rotation_replacement_blob) | list }}"
+    rotation_probe_argv:
+      - ssh
+      - -v
+      - -F
+      - "{{ playbook_dir }}/files/rotation-ssh.conf"
+      - -i
+      - "{{ rotation_probe_identity }}"
+      - -l
+      - "{{ hostvars[inventory_hostname].ansible_user }}"
+      - -p
+      - "{{ hostvars[inventory_hostname].ansible_port | default(22) | string }}"
+      - '--'
+      - "{{ hostvars[inventory_hostname].ansible_host | default(inventory_hostname) }}"
+      - cat /proc/sys/kernel/random/boot_id
+  tasks:
+    - name: Require a direct SSH login and two controller public-key files
+      ansible.builtin.assert:
+        that:
+          - not ansible_check_mode
+          - ansible_connection | default('ssh') in ['ssh', 'ansible.builtin.ssh', 'smart']
+          - ansible_user is defined and ansible_user | length > 0
+          - evpn_ssh_retiring_public_key_file is defined and evpn_ssh_retiring_public_key_file is match('^/.+\.pub\Z')
+          - evpn_ssh_replacement_public_key_file is defined and evpn_ssh_replacement_public_key_file is match('^/.+\.pub\Z')
+        fail_msg: Set ansible_user and absolute .pub paths for both identities. Rotation needs a live SSH connection.
+
+    - name: Require two distinct bare public keys
+      ansible.builtin.assert:
+        that:
+          - rotation_retiring_key is match(rotation_key_format)
+          - rotation_replacement_key is match(rotation_key_format)
+          - rotation_retiring_key.split()[1] != rotation_replacement_key.split()[1]
+        fail_msg: Supply one distinct public key per file, without options or certificates.
+
+    - name: Verify the controller agent can sign with the replacement
+      ansible.builtin.command:
+        argv: [ssh-add, -T, "{{ hostvars[inventory_hostname].evpn_ssh_replacement_public_key_file }}"]
+        expand_argument_vars: false
+      delegate_to: localhost
+      changed_when: false
+
+    - name: Identify the remote login account
+      ansible.builtin.setup:
+        gather_subset: ['!all', '!min', user]
+
+    - name: Verify the agent can also sign the identity whose rejection will be checked
+      ansible.builtin.command:
+        argv: [ssh-add, -T, "{{ hostvars[inventory_hostname].evpn_ssh_retiring_public_key_file }}"]
+        expand_argument_vars: false
+      delegate_to: localhost
+      changed_when: false
+      when: evpn_ssh_managed_rotation | default(false)
+
+    - name: Require the target account to own the remote session
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.user_id == ansible_user
+          - ansible_facts.effective_user_id == ansible_facts.user_uid
+
+    - name: Read the boot ID of the connected gateway
+      ansible.builtin.command:
+        argv: [cat, /proc/sys/kernel/random/boot_id]
+      register: rotation_boot
+      changed_when: false
+
+    - name: Read existing management keys
+      ansible.builtin.slurp:
+        src: "{{ rotation_keys_file }}"
+      register: rotation_authorized
+      no_log: true
+
+    - name: Require unambiguous management entries without key restrictions
+      ansible.builtin.assert:
+        that:
+          - rotation_old | length + rotation_new | length > 0
+          - rotation_old | length <= 1 and rotation_new | length <= 1
+          - rotation_old | reject('match', rotation_retiring_pattern) | list | length == 0
+          - rotation_new | reject('match', rotation_replacement_pattern) | list | length == 0
+        fail_msg: Neither key exists, an entry is ambiguous, or it has SSH options. Inspect authorized_keys before retrying.
+
+    - name: Stage the replacement alongside the retiring key
+      ansible.builtin.lineinfile:
+        path: "{{ rotation_keys_file }}"
+        line: "{{ rotation_replacement_key }}"
+        state: present
+      when: rotation_new | length == 0
+      diff: false
+
+    - name: Prove replacement access before retiring the old key
+      block:
+        - name: Read the boot ID over a fresh key-only SSH connection
+          ansible.builtin.command:
+            argv: "{{ rotation_probe_argv }}"
+            expand_argument_vars: false
+          delegate_to: localhost
+          vars:
+            rotation_probe_identity: "{{ hostvars[inventory_hostname].evpn_ssh_replacement_public_key_file }}"
+          register: rotation_probe
+          changed_when: false
+          no_log: true
+          failed_when: >-
+            rotation_probe.rc != 0 or rotation_probe.stdout != rotation_boot.stdout or
+            rotation_probe.stderr is not search('(?m)^Authenticated to .* using "publickey"\.')
+
+      rescue:
+        - name: Undo a newly staged key after a failed probe
+          ansible.builtin.lineinfile:
+            path: "{{ rotation_keys_file }}"
+            regexp: "{{ rotation_replacement_pattern }}"
+            state: absent
+          when: rotation_new | length == 0
+          diff: false
+
+        - name: Stop without removing the retiring key
+          ansible.builtin.fail:
+            msg: The replacement login failed or reached another gateway. Check the SSH agent, direct endpoint and known_hosts.
+
+    - name: Revoke only the retiring key
+      ansible.builtin.lineinfile:
+        path: "{{ rotation_keys_file }}"
+        regexp: "{{ rotation_retiring_pattern }}"
+        state: absent
+      when: rotation_probe is succeeded and rotation_probe.stdout == rotation_boot.stdout
+      diff: false
+
+    - name: Require the gateway to reject a fresh login with only the retired key
+      ansible.builtin.command:
+        argv: "{{ rotation_probe_argv }}"
+        expand_argument_vars: false
+      vars:
+        rotation_probe_identity: "{{ hostvars[inventory_hostname].evpn_ssh_retiring_public_key_file }}"
+      delegate_to: localhost
+      register: rotation_retired_probe
+      changed_when: false
+      failed_when: >-
+        rotation_retired_probe.rc != 255 or
+        rotation_retired_probe.stderr is not search('(?m)^\S+: Permission denied \([^\n]*publickey[^\n]*\)\.$')
+      when: evpn_ssh_managed_rotation | default(false)
+      no_log: true
+
+    - name: Promote the reserved version after revoking the retiring key
+      ansible.builtin.command:
+        argv: "{{ hostvars['localhost']._evpn_rotation_broker + ['promote', inventory_hostname, hostvars['localhost']._evpn_rotation_handoff.version] }}"
+        expand_argument_vars: false
+      delegate_to: localhost
+      when: evpn_ssh_managed_rotation | default(false)
+      changed_when: true
+      no_log: true

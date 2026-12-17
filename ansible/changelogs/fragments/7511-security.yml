@@ -1,0 +1,14 @@
+---
+minor_changes:
+  - Provide a per-gateway controller timer and public-key version handoff for scheduled SSH rotations.
+  - Check SDK read access before allocating AWS resources and gate service startup on successful appliance ingress loading.
+  - Add a playbook that rotates a management SSH key after verifying a fresh login with its replacement.
+  - Support separate TCP-MD5 keys for each inventory or discovered workload peer and the on-prem WireGuard peer.
+  - Restrict host and AWS ingress to configured fabric peers and protect host services from tenant bridges.
+breaking_changes:
+  - On-prem gateways require explicit SSH source policy. Managed SSH requires an observable listener and an authorized controller path.
+  - Upgrade to the matching bootc unit before deploying the collection. Host FRR sockets now reside below a root-only directory.
+  - Development BGP peers require credentials unless the inventory explicitly permits unauthenticated lab sessions.
+  - Router deployment requires a management SSH ingress policy and the WireGuard peer address seen by the relay.
+  - The FRR roles reject FIPS hosts and transports other than WireGuard pending a supported production authentication mechanism.
+  - The Podman metrics exporters listen on IPv4 loopback. Remote scrapers need an authenticated management path.

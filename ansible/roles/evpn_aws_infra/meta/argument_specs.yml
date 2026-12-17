@@ -37,7 +37,7 @@ argument_specs:
       evpn_aws_infra_admin_cidr:
         type: str
         default: ""
-        description: CIDR allowed inbound for SSH and WireGuard admin access. Required unless evpn_aws_infra_allow_open_admin_cidr is set.
+        description: Canonical IPv4 CIDR allowed inbound for SSH. Required unless evpn_aws_infra_allow_open_admin_cidr is set.
       evpn_aws_infra_allow_open_admin_cidr:
         type: bool
         default: false
@@ -55,6 +55,13 @@ argument_specs:
         description: >-
           Two distinct canonical /30 networks in 169.254.0.0/16, excluding AWS reserved tunnel ranges.
           Set them per appliance in host variables when there are several; no two appliances may share one.
+      evpn_ingress_ssh_port:
+        type: int
+        default: 22
+        description: Host SSH port for both router security groups and provisioning reachability checks.
+      wireguard_peer_ip:
+        type: str
+        description: IPv4 source of the on-prem WireGuard peer as seen by the relay. Defaults to the SSH source only if it is a /32.
       tunnel:
         type: dict
         required: true
@@ -76,10 +83,11 @@ argument_specs:
           network_cidr:
             type: str
             default: 10.44.44.0/24
-            description: CIDR covering the tunnel addresses (onprem_ip and cloud_ip). Allowed through the security groups and routed over the transit gateway.
+            description: CIDR covering the tunnel addresses (onprem_ip and cloud_ip). Routed over the transit gateway.
           onprem_ip:
             type: str
-            description: Tunnel address of the on-prem appliance. Part of the shared playbook configuration model; not used by this role.
+            required: true
+            description: On-prem VTEP source address allowed to send VXLAN to the workload VTEP.
           cloud_ip:
             type: str
             description: Tunnel address of the infra relay. Part of the shared playbook configuration model; not used by this role.
@@ -87,3 +95,14 @@ argument_specs:
             type: str
             choices: [safe, unsafe]
             description: Intended underlay MTU regime. Part of the shared playbook configuration model; not used by this role.
+  ingress:
+    short_description: Reconcile only the ingress rules for an existing pair of appliance router instances.
+    options:
+      evpn_aws_infra_infra_router_id:
+        type: str
+        required: true
+        description: Instance ID of the infra router with its dedicated security group.
+      evpn_aws_infra_workload_router_id:
+        type: str
+        required: true
+        description: Instance ID of the workload router with its dedicated security group.

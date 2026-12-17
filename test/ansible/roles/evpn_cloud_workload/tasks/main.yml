@@ -1,4 +1,24 @@
 ---
+- name: Resolve the secured fabric endpoints
+  ansible.builtin.include_role:
+    name: network.evpn_gateway.evpn_cloud_infra
+    tasks_from: security_peers
+    handlers_from: bgp_preflight
+
+- name: Check BGP transport and authentication before changing the host
+  ansible.builtin.include_role:
+    name: network.evpn_gateway.evpn_cloud_infra
+    tasks_from: bgp_preflight
+    handlers_from: bgp_preflight
+  vars:
+    evpn_cloud_infra_bgp_sessions: ["{{ private_ip }}"]
+
+- name: Restrict host ingress to fabric peers
+  ansible.builtin.include_role:
+    name: network.evpn_gateway.evpn_ingress
+  vars:
+    evpn_ingress_node: workload
+
 - name: Install packages (skipped on bootc images)
   ansible.builtin.dnf:
     name:

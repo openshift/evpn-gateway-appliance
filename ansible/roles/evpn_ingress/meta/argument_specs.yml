@@ -1,0 +1,21 @@
+---
+argument_specs:
+  main:
+    short_description: Restrict local appliance endpoints to the configured fabric peers.
+    options:
+      evpn_ingress_node:
+        description: Fabric role selecting peer addresses from the same inventory used by FRR and VXLAN.
+        required: true
+        type: str
+        choices: [relay, workload, onprem]
+      evpn_ingress_ssh_sources:
+        description: IPv4 or IPv6 management CIDRs allowed to open SSH. An empty list preserves site SSH policy outside tenant interfaces.
+        type: list
+        elements: str
+      evpn_ingress_ssh_port:
+        description: TCP port on which sshd listens on the appliance, after any port translation.
+        type: int
+        default: 22
+      wireguard_peer_ip:
+        description: On-prem IPv4 source of WireGuard packets arriving at the relay, after any NAT.
+        type: str

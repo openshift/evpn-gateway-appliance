@@ -80,6 +80,7 @@ APPLIANCE_IMAGE ?= localhost/evpn-appliance-rhel10:ci
 BOOTC_BASE_CI ?= quay.io/centos-bootc/centos-bootc:stream10
 CONTAINER_AUTH_FILE ?= $(HOME)/.docker/config.json
 BOOTC_BASE ?=
+ENABLE_FIPS ?= 0
 FRR_IMAGE ?=
 NODE_EXPORTER_IMAGE ?=
 
@@ -93,6 +94,7 @@ appliance-image ci-appliance-image:
 	REGISTRY_AUTH_FILE="$(CONTAINER_AUTH_FILE)" $(CONTAINER_ENGINE) build \
 		-f image/rhel10/Containerfile \
 		-t "$(APPLIANCE_TAG)" \
+                --build-arg ENABLE_FIPS="$(ENABLE_FIPS)" \
 		$(if $(BOOTC_BASE),--build-arg BOOTC_BASE=$(BOOTC_BASE)) \
 		$(if $(FRR_IMAGE),--build-arg FRR_IMAGE=$(FRR_IMAGE)) \
 		$(if $(NODE_EXPORTER_IMAGE),--build-arg NODE_EXPORTER_IMAGE=$(NODE_EXPORTER_IMAGE)) \

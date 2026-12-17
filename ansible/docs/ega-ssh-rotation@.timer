@@ -1,0 +1,10 @@
+[Unit]
+Description=Monthly management key rotation for %i
+
+[Timer]
+OnCalendar=monthly
+Persistent=true
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target

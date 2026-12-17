@@ -1,0 +1,14 @@
+---
+_evpn_ingress_services:
+  - sshd
+  - wg-quick@wg0
+  - frr-container
+  - node-exporter
+  - frr-metrics
+  - podman-restart
+_evpn_ingress_relay: "{{ private_ip if evpn_ingress_node == 'relay' else hostvars[infra_relay_host].private_ip }}"
+_evpn_ingress_admin: "{{ evpn_aws_infra_admin_cidr | default('') }}"
+_evpn_ingress_wireguard_peer: "{{ wireguard_peer_ip | default(_evpn_ingress_admin.removesuffix('/32') if _evpn_ingress_admin.endswith('/32') else '') }}"
+_evpn_ingress_ssh_sources: >-
+  {{ evpn_ingress_ssh_sources | default([_evpn_ingress_admin] if evpn_ingress_node != 'onprem' and _evpn_ingress_admin not in ['', '0.0.0.0/0'] else none) }}
+_evpn_ingress_units: "{{ (_evpn_ingress_services | map('regex_replace', '$', '.service') | list) + ['sshd.socket'] }}"
