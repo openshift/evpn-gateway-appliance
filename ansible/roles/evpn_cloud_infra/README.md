@@ -61,6 +61,37 @@ against `cloud_infra` and the appliance checks against `onprem_appliances`.
   inventory even when only the relay is deployed.
   WireGuard uses the relay's configured `tunnel.onprem_ip` for its client peer.
 
+## BGP authentication in a development fabric
+
+All three FRR roles require `tunnel.type: wireguard` and a gathered non-FIPS
+host fact. They refuse Site-to-Site VPN and Direct Connect before changing host
+configuration. Neither transport choice proves that every EVPN or underlay
+session is authenticated. Production needs a FIPS-compatible design for each
+session, including the router that terminates the Direct Connect VIF.
+
+To authenticate the lab BGP sessions, remove the sample inventory's
+`bgp.allow_unauthenticated_lab: true` and add this mapping to the existing
+`bgp` dictionary. Supply the referenced values from Ansible Vault:
+
+```yaml
+  tcp_md5_keys:
+    "10.44.44.1": "{{ vault_onprem_relay_key }}"
+    "10.200.0.11": "{{ vault_worker_a_key }}"
+    "10.200.0.12": "{{ vault_worker_b_key }}"
+```
+
+Index each session by its leaf IPv4 address: the appliance tunnel address or the workload node's private address.
+Use a unique random key of 16–80 ASCII letters, digits, underscores or hyphens per session.
+Set the relay map to the exact peer set and give each leaf only its own entry.
+Configure the matching credential on each external frr-k8s speaker before deployment.
+Workload addresses come from inventory or pod discovery. After membership changes,
+update the credential map and reconcile the AWS rules and hosts. Missing or extra keys stop deployment.
+The WireGuard server configures one client. Multihoming and other transports stay blocked.
+The embedded FRR service keeps its sockets below a root-only host directory.
+Only an isolated lab may omit the mapping and explicitly set
+`bgp.allow_unauthenticated_lab: true`. This leaves all sessions without
+BGP authentication, including the relay-to-workload link outside WireGuard.
+
 ## Known limitations (tracked, not fixed by this role)
 
 - The relay re-advertises every EVPN route from each peer with no

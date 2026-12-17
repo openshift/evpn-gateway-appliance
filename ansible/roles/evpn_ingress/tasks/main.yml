@@ -1,0 +1,129 @@
+---
+- name: Require the implemented WireGuard topology
+  ansible.builtin.assert:
+    that:
+      - tunnel.type == 'wireguard'
+
+- name: Require an SSH access policy before changing the host
+  ansible.builtin.assert:
+    that:
+      - _evpn_ingress_ssh_sources is not none
+    fail_msg: Set evpn_ingress_ssh_sources explicitly on-prem. Cloud routers may inherit the AWS admin CIDR. Use [] only for site-managed SSH.
+
+- name: Validate management SSH sources
+  ansible.builtin.assert:
+    that:
+      - item == item | ansible.utils.ipaddr('network/prefix')
+      - item not in ['0.0.0.0/0', '::/0']
+  loop: "{{ _evpn_ingress_ssh_sources }}"
+
+- name: Validate the SSH management port
+  ansible.builtin.assert:
+    that:
+      - 0 < evpn_ingress_ssh_port | int < 65536
+      - evpn_ingress_ssh_port | int not in [179, 7573, 9100, 9342]
+      - evpn_ingress_ssh_port | int not in range(2600, 2621)
+  when: _evpn_ingress_ssh_sources | length > 0
+
+- name: Verify the management path before installing policy
+  ansible.builtin.import_tasks: ssh_preflight.yml
+  when: _evpn_ingress_ssh_sources | length > 0
+
+- name: Require individual IPv4 endpoints
+  ansible.builtin.assert:
+    that:
+      - item is string
+      - item == item | ansible.utils.ipv4('address')
+    fail_msg: Provide individual IPv4 addresses for all fabric endpoints, including wireguard_peer_ip on the relay.
+  loop: >-
+    {{ [tunnel.onprem_ip, tunnel.cloud_ip] + _evpn_cloud_infra_workload_ips
+       + ([_evpn_ingress_relay] if evpn_ingress_node != 'onprem' else [])
+       + ([_evpn_ingress_wireguard_peer] if evpn_ingress_node == 'relay' else []) }}
+
+- name: Check the WireGuard listen port
+  ansible.builtin.assert:
+    that:
+      - 0 < tunnel.port | int < 65536
+      - tunnel.port | int not in [3784, 3785, 4784, 4789]
+  when: evpn_ingress_node == 'relay'
+
+- name: Check bridge gateway addresses
+  ansible.builtin.assert:
+    that:
+      - item.vlan | int >= 1 and item.vlan | int <= 4094
+      - _evpn_ingress_gateway == _evpn_ingress_gateway | ansible.utils.ipv4('address')
+  vars:
+    _evpn_ingress_gateway: "{{ item.onprem_gateway if evpn_ingress_node == 'onprem' else item.cloud_gateway }}"
+  loop: "{{ stretches }}"
+  when: evpn_ingress_node != 'relay'
+
+- name: Gather installed unit information
+  ansible.builtin.service_facts:
+
+- name: Inspect the system firewall loader
+  ansible.builtin.systemd_service:
+    name: nftables.service
+    daemon_reload: false
+  register: _evpn_ingress_nftables_unit
+  when: ansible_facts.services['nftables.service'].status | default('not-found') != 'not-found'
+
+- name: Refuse a competing firewall loader before changing the host
+  ansible.builtin.assert:
+    that:
+      - >-
+        _evpn_ingress_nftables_unit is skipped or
+        (_evpn_ingress_nftables_unit.status.ActiveState == 'inactive' and
+         _evpn_ingress_nftables_unit.status.UnitFileState in ['disabled', 'masked', 'masked-runtime'])
+    fail_msg: The stock nftables.service can flush every table. Migrate its rules with console access before using the appliance ingress service.
+
+- name: Check for nftables in the host image
+  ansible.builtin.stat:
+    path: /usr/sbin/nft
+  register: _evpn_ingress_nft
+
+- name: Install nftables on mutable hosts
+  ansible.builtin.dnf:
+    name: nftables
+    state: present
+  when: not _evpn_ingress_nft.stat.exists
+
+- name: Install the host input policy
+  ansible.builtin.template:
+    src: ingress.nft.j2
+    dest: /etc/ega-ingress.nft
+    mode: "0600"
+    validate: /usr/sbin/nft --check --file %s
+
+- name: Install the boot service for the host input policy
+  ansible.builtin.copy:
+    src: ega-ingress.service
+    dest: /etc/systemd/system/ega-ingress.service
+    mode: "0644"
+
+- name: Create drop-in directories for services protected by ingress
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}.d"
+    state: directory
+    mode: "0755"
+  loop: "{{ _evpn_ingress_units }}"
+
+- name: Require successful ingress loading before protected services start
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item }}.d/50-ega-ingress.conf"
+    mode: "0644"
+    content: |
+      [Unit]
+      Requires=ega-ingress.service
+      After=ega-ingress.service
+  loop: "{{ _evpn_ingress_units }}"
+
+- name: Enable the input policy before host networking
+  ansible.builtin.systemd_service:
+    name: ega-ingress.service
+    daemon_reload: true
+    enabled: true
+    state: started
+
+- name: Reconcile the active host input policy
+  ansible.builtin.command: /usr/sbin/nft --file /etc/ega-ingress.nft
+  changed_when: false

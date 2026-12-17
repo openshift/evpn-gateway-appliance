@@ -1,0 +1,26 @@
+---
+- name: Validate admin CIDR is configured
+  ansible.builtin.assert:
+    that:
+      - evpn_aws_infra_admin_cidr == '' or evpn_aws_infra_admin_cidr == evpn_aws_infra_admin_cidr | ansible.utils.ipv4('network/prefix')
+      - evpn_aws_infra_allow_open_admin_cidr is true or evpn_aws_infra_admin_cidr not in ['', '0.0.0.0/0']
+      - 0 < evpn_ingress_ssh_port | default(22) | int < 65536
+    fail_msg: "Set evpn_aws_infra_admin_cidr, or evpn_aws_infra_allow_open_admin_cidr: true for a disposable lab only."
+    success_msg: "Admin CIDR configured: {{ evpn_aws_infra_admin_cidr | default('0.0.0.0/0 (explicitly allowed)') }}"
+  run_once: true
+
+- name: Validate fabric peer addresses before provisioning
+  ansible.builtin.assert:
+    that:
+      - tunnel.onprem_ip == tunnel.onprem_ip | ansible.utils.ipv4('address')
+      - tunnel.type == 'wireguard'
+      - _evpn_aws_infra_wireguard_peer_ip == _evpn_aws_infra_wireguard_peer_ip | ansible.utils.ipv4('address')
+      - 0 < tunnel.port | int < 65536
+      - tunnel.port | int not in [3784, 3785, 4784, 4789]
+    fail_msg: This topology requires WireGuard, IPv4 peer addresses and a valid listen port. Set wireguard_peer_ip to the on-prem NAT or public address.
+
+- name: Resolve the secured fabric endpoints
+  ansible.builtin.include_role:
+    name: network.evpn_gateway.evpn_cloud_infra
+    tasks_from: security_peers
+    handlers_from: bgp_preflight

@@ -5,12 +5,19 @@
 - name: Validate the relay inputs
   ansible.builtin.include_tasks: validate.yml
 
-- name: Resolve the on-prem peers
-  ansible.builtin.include_tasks: onprem_peers.yml
+- name: Resolve the secured fabric endpoints
+  ansible.builtin.import_tasks: security_peers.yml
 
-- name: Discover OCP frr-k8s workload peers
-  ansible.builtin.include_tasks: discover_peers.yml
-  when: groups['cloud_workload'] | default([]) | length <= 0
+- name: Check BGP transport and authentication before changing the host
+  ansible.builtin.import_tasks: bgp_preflight.yml
+  vars:
+    evpn_cloud_infra_bgp_sessions: "{{ _evpn_cloud_infra_workload_ips + (_evpn_cloud_infra_onprem_peers | map(attribute='ip') | list) }}"
+
+- name: Restrict host ingress to fabric peers
+  ansible.builtin.include_role:
+    name: evpn_ingress
+  vars:
+    evpn_ingress_node: relay
 
 - name: Generate/load WireGuard keys
   ansible.builtin.include_tasks: wireguard_keys.yml

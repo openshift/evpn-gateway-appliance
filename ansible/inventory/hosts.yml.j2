@@ -18,6 +18,7 @@ all:
       hosts:
         infra-router:
           ansible_host: {{ evpn_aws_infra_infra_public_ip }}
+          ansible_port: {{ evpn_ingress_ssh_port | default(22) }}
           ansible_user: ec2-user
           private_ip: {{ evpn_aws_infra_infra_private_ip }}
 

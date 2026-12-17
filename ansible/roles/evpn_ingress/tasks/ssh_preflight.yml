@@ -1,0 +1,32 @@
+---
+- name: Read the SSH connection tuple before privilege escalation
+  ansible.builtin.command: printenv SSH_CONNECTION
+  become: false
+  check_mode: false
+  changed_when: false
+  register: _evpn_ingress_connection
+  when: ansible_connection | default('ssh') not in ['local', 'ansible.builtin.local', 'ansible.legacy.local']
+
+- name: Require the current remote management connection to match the proposed rules
+  ansible.builtin.assert:
+    that:
+      - _evpn_ingress_connection.stdout.split() | length == 4
+      - _evpn_ingress_connection.stdout.split()[3] == evpn_ingress_ssh_port | string
+      - true in (_evpn_ingress_ssh_sources | map('ansible.utils.network_in_network', _evpn_ingress_connection.stdout.split()[0]) | list)
+    fail_msg: The gateway's observed SSH client address or server port is outside the proposed policy. The existing rules have not been changed.
+  when: _evpn_ingress_connection is not skipped
+
+- name: Read active TCP listeners and their owners
+  ansible.builtin.command: ss -H -lntp
+  check_mode: false
+  changed_when: false
+  register: _evpn_ingress_listeners
+
+- name: Require all active sshd listeners to use the managed port
+  ansible.builtin.assert:
+    that:
+      - _evpn_ingress_sshd | length > 0
+      - _evpn_ingress_sshd | reject('match', '^\S+\s+\S+\s+\S+\s+\S+:' ~ (evpn_ingress_ssh_port | int) ~ '\s') | list | length == 0
+    fail_msg: Cannot verify every active sshd listener on the configured local port. Inspect ss -lntp from the console before applying a managed SSH policy.
+  vars:
+    _evpn_ingress_sshd: "{{ _evpn_ingress_listeners.stdout_lines | select('search', '\"sshd\"') | list }}"

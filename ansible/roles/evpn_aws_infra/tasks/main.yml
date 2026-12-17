@@ -12,18 +12,19 @@
 - name: Validate the project name
   ansible.builtin.include_tasks: project_name.yml
 
-- name: Validate admin CIDR is configured
-  ansible.builtin.assert:
-    that:
-      - (evpn_aws_infra_admin_cidr | length > 0) or evpn_aws_infra_allow_open_admin_cidr
-    fail_msg: "Set evpn_aws_infra_admin_cidr, or evpn_aws_infra_allow_open_admin_cidr: true for a disposable lab only."
-    success_msg: "Admin CIDR configured: {{ evpn_aws_infra_admin_cidr | default('0.0.0.0/0 (explicitly allowed)') }}"
-  run_once: true
+- name: Validate ingress before creating AWS infrastructure
+  ansible.builtin.import_tasks: validate_ingress.yml
+
+- name: Verify the controller SDK and EC2 read access before allocating resources
+  amazon.aws.ec2_instance_info:
+    region: "{{ evpn_aws_infra_aws_region }}"
+    filters:
+      instance-id: i-00000000000000000
+  no_log: true
 
 - name: Set AWS region
   ansible.builtin.set_fact:
     _evpn_aws_infra_region: "{{ evpn_aws_infra_aws_region }}"
-    _evpn_aws_infra_admin_cidr: "{{ evpn_aws_infra_admin_cidr if evpn_aws_infra_admin_cidr | length > 0 else '0.0.0.0/0' }}"
 
 - name: Validate AWS Site-to-Site VPN inputs
   ansible.builtin.include_tasks: vpn_preflight.yml
@@ -291,24 +292,6 @@
   register: _evpn_aws_infra_infra_sg
   changed_when: true
 
-- name: Configure Infra SG rules
-  # Admin-plane ingress scoped to evpn_aws_infra_admin_cidr, not 0.0.0.0/0 (source-audit.md §1).
-  ansible.builtin.shell: |
-    SG={{ _evpn_aws_infra_infra_sg.stdout | trim }}
-    aws ec2 authorize-security-group-ingress --region {{ _evpn_aws_infra_region }} --group-id $SG \
-      --protocol tcp --port 22 --cidr {{ _evpn_aws_infra_admin_cidr }} 2>/dev/null || true
-    {% if tunnel.type == 'wireguard' %}
-    aws ec2 authorize-security-group-ingress --region {{ _evpn_aws_infra_region }} --group-id $SG \
-      --protocol udp --port {{ tunnel.port }} --cidr {{ _evpn_aws_infra_admin_cidr }} 2>/dev/null || true
-    {% endif %}
-    aws ec2 authorize-security-group-ingress --region {{ _evpn_aws_infra_region }} --group-id $SG \
-      --protocol -1 --cidr {{ evpn_aws_infra_infra_vpc_cidr }} 2>/dev/null || true
-    aws ec2 authorize-security-group-ingress --region {{ _evpn_aws_infra_region }} --group-id $SG \
-      --protocol -1 --cidr {{ evpn_aws_infra_workload_vpc_cidr }} 2>/dev/null || true
-    aws ec2 authorize-security-group-ingress --region {{ _evpn_aws_infra_region }} --group-id $SG \
-      --protocol -1 --cidr {{ tunnel.network_cidr | default('10.44.44.0/24') }} 2>/dev/null || true
-  changed_when: false
-
 - name: Create Workload router SG
   ansible.builtin.command: >
     aws ec2 create-security-group --region {{ _evpn_aws_infra_region }}
@@ -320,19 +303,6 @@
     --query GroupId --output text
   register: _evpn_aws_infra_workload_sg
   changed_when: true
-
-- name: Configure Workload SG rules
-  ansible.builtin.shell: |
-    SG={{ _evpn_aws_infra_workload_sg.stdout | trim }}
-    aws ec2 authorize-security-group-ingress --region {{ _evpn_aws_infra_region }} --group-id $SG \
-      --protocol tcp --port 22 --cidr {{ _evpn_aws_infra_admin_cidr }} 2>/dev/null || true
-    aws ec2 authorize-security-group-ingress --region {{ _evpn_aws_infra_region }} --group-id $SG \
-      --protocol -1 --cidr {{ evpn_aws_infra_infra_vpc_cidr }} 2>/dev/null || true
-    aws ec2 authorize-security-group-ingress --region {{ _evpn_aws_infra_region }} --group-id $SG \
-      --protocol -1 --cidr {{ evpn_aws_infra_workload_vpc_cidr }} 2>/dev/null || true
-    aws ec2 authorize-security-group-ingress --region {{ _evpn_aws_infra_region }} --group-id $SG \
-      --protocol -1 --cidr {{ tunnel.network_cidr | default('10.44.44.0/24') }} 2>/dev/null || true
-  changed_when: false
 
 # ── EC2 Instances ──────────────────────────────────────────────────
 - name: Launch Infra router
@@ -410,6 +380,12 @@
     evpn_aws_infra_workload_private_ip: "{{ _evpn_aws_infra_workload_ips.stdout.split()[1] }}"
     cacheable: true
 
+- name: Reconcile ingress on the deployed routers
+  ansible.builtin.import_tasks: ingress.yml
+  vars:
+    evpn_aws_infra_infra_router_id: "{{ _evpn_aws_infra_infra_instance_id.stdout | trim }}"
+    evpn_aws_infra_workload_router_id: "{{ _evpn_aws_infra_workload_instance_id.stdout | trim }}"
+
 - name: Display connection info
   ansible.builtin.debug:
     msg: |
@@ -423,13 +399,13 @@
 - name: Wait for SSH on Infra
   ansible.builtin.wait_for:
     host: "{{ evpn_aws_infra_infra_public_ip }}"
-    port: 22
+    port: "{{ evpn_ingress_ssh_port | default(22) }}"
     timeout: 300
 
 - name: Wait for SSH on Workload
   ansible.builtin.wait_for:
     host: "{{ evpn_aws_infra_workload_public_ip }}"
-    port: 22
+    port: "{{ evpn_ingress_ssh_port | default(22) }}"
     timeout: 300
 
 # ── Add on-prem route to workload VPC ──────────────────────────────

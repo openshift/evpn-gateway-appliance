@@ -75,6 +75,15 @@ argument_specs:
             type: int
             default: 1000
             description: Defensive maximum-prefix limit applied to EVPN neighbors.
+          allow_unauthenticated_lab:
+            type: bool
+            default: false
+            description: Permit BGP without TCP-MD5 only in an isolated WireGuard lab. Mutually exclusive with tcp_md5_keys.
+          tcp_md5_keys:
+            type: raw
+            no_log: true
+            description: >-
+              Vault mapping of leaf IPv4 addresses to distinct TCP-MD5 keys for all local WireGuard development BGP sessions.
       stretches:
         type: list
         elements: dict

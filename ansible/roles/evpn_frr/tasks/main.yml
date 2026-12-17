@@ -1,9 +1,22 @@
 ---
+- name: Inspect the embedded FRR service
+  ansible.builtin.systemd_service:
+    name: frr-container.service
+    daemon_reload: false
+  register: _evpn_frr_unit
+
+- name: Verify the FRR runtime directory before loading credentials
+  ansible.builtin.assert:
+    that:
+      - _evpn_frr_unit.status.RuntimeDirectory | default('') == 'ega-frr'
+      - _evpn_frr_unit.status.RuntimeDirectoryMode | default('') == '0700'
+    fail_msg: Upgrade the appliance image to the protected FRR unit before deploying this collection.
+
 - name: Create the FRR candidate directory
   ansible.builtin.file:
     path: /etc/frr/desired
     state: directory
-    mode: "0755"
+    mode: "0700"
 
 - name: Seed the FRR daemon selection if it is missing
   ansible.builtin.copy:
@@ -26,7 +39,7 @@
     src: empty.conf
     dest: /etc/frr/frr.conf
     force: false
-    mode: "0644"
+    mode: "0600"
 
 - name: Start the FRR service
   ansible.builtin.systemd:
@@ -47,12 +60,15 @@
   ansible.builtin.template:
     src: "{{ [ansible_parent_role_paths[0] | default(role_path), 'templates', evpn_frr_config_template] | path_join }}"
     dest: /etc/frr/desired/frr.conf
-    mode: "0644"
+    mode: "0600"
+  no_log: true
+  diff: false
 
 - name: Check the candidate against running FRR
   ansible.builtin.command:
     argv: [podman, exec, frr, /usr/lib/frr/frr-reload.py, --test, /etc/frr/desired/frr.conf]
   changed_when: false
+  no_log: true
 
 # FRR owns the live delta and the startup file. Always apply so a retry can
 # reconcile partial changes even when the desired file is unchanged.
@@ -60,3 +76,4 @@
   ansible.builtin.command:
     argv: [podman, exec, frr, /usr/lib/frr/frr-reload.py, --reload, --overwrite, /etc/frr/desired/frr.conf]
   changed_when: true
+  no_log: true

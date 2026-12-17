@@ -16,12 +16,18 @@ router bgp {{ bgp.infra_asn }}
  !
 {% for host in groups['cloud_workload'] %}
  neighbor {{ hostvars[host].private_ip }} remote-as {{ bgp.workload_asn }}
+{% if bgp.tcp_md5_keys is defined %}
+ neighbor {{ hostvars[host].private_ip }} password {{ bgp.tcp_md5_keys[hostvars[host].private_ip] }}
+{% endif %}
  neighbor {{ hostvars[host].private_ip }} description {{ host }}
  neighbor {{ hostvars[host].private_ip }} ebgp-multihop 4
 {% endfor %}
  !
 {% for peer in _evpn_cloud_infra_onprem_peers %}
  neighbor {{ peer.ip }} remote-as {{ peer.asn }}
+{% if bgp.tcp_md5_keys is defined %}
+ neighbor {{ peer.ip }} password {{ bgp.tcp_md5_keys[peer.ip] }}
+{% endif %}
  neighbor {{ peer.ip }} description {{ peer.name }}
 {% if tunnel.type == 'ipsec' %}
  neighbor {{ peer.ip }} ebgp-multihop 4

@@ -25,6 +25,8 @@ COPY embed-payload.py /embed-payload.py
 
 FROM ${BOOTC_BASE}
 
+ARG ENABLE_FIPS=0
+
 # Package versions are not pinned; they follow the base image's repositories.
 # hadolint ignore=DL3041
 RUN dnf install -y \
@@ -35,13 +37,24 @@ RUN dnf install -y \
     mtr \
     bind-utils \
     python3 \
+    crypto-policies-scripts \
     iproute \
+    nftables \
     nmstate \
     podman \
     skopeo \
     openssh-server \
     cloud-init \
     && dnf clean all
+
+RUN case "$ENABLE_FIPS" in \
+        0) ;; \
+        1) grep -Eq '^ID=(rhel|"rhel")$' /etc/os-release \
+           && mkdir -p /usr/lib/bootc/kargs.d \
+           && printf '%s\n' 'kargs = ["fips=1"]' > /usr/lib/bootc/kargs.d/01-fips.toml \
+           && update-crypto-policies --no-reload --set FIPS ;; \
+        *) exit 1 ;; \
+    esac
 
 # Host /etc/frr is mounted over the image's config, so the packaged daemons
 # file inside the FRR image is hidden. Give Zebra time to reconcile its previous
@@ -75,6 +88,7 @@ EOF
 RUN mkdir -p /etc/wireguard && chmod 700 /etc/wireguard
 
 COPY payload-load.sh /usr/libexec/evpn-appliance/payload-load.sh
+COPY --chmod=0755 verify-fips.py /usr/libexec/evpn-appliance/verify-fips
 COPY payload-load.service /usr/lib/systemd/system/payload-load.service
 COPY node-exporter.service /usr/lib/systemd/system/node-exporter.service
 COPY frr-container.service /usr/lib/systemd/system/frr-container.service

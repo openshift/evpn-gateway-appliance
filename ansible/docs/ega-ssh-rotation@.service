@@ -1,0 +1,12 @@
+[Unit]
+Description=Rotate the management key on %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ega-rotation
+Environment=SSH_AUTH_SOCK=/run/ega-rotation/agent.sock
+ExecStart=/usr/bin/ansible-playbook -i /etc/ega-rotation/inventory.yml network.evpn_gateway.rotate_managed_ssh_key -e evpn_rotation_gateway=%i
+UMask=0077
+NoNewPrivileges=yes

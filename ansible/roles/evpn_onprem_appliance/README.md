@@ -10,6 +10,10 @@ schema (`tunnel`, `stretches`, `trunk_interface`, `infra_relay_host`, `bgp`,
 three (plus `tunnel.network_cidr`) all default to the lab/dev values below if
 left unset — only override them if your VPC/pod-network CIDRs differ.
 
+To authenticate the on-prem EVPN session in the non-FIPS WireGuard lab, set
+the Vault-backed `bgp.tcp_md5_keys[tunnel.onprem_ip]` on both peers as described
+in the [relay role](../evpn_cloud_infra/README.md#bgp-authentication-in-a-development-fabric).
+
 ## Input requirements
 
 - Stretch VLANs, names and IPv4 subnets must be unique; VLANs must be 2-4094 and names non-empty.
@@ -201,6 +205,7 @@ Multihoming requires at least one stretch.
     - evpn_onprem_appliance
   vars:
     infra_relay_host: infra-router
+    workload_vtep_host: workload-router
     tunnel:
       type: wireguard
       port: 51820
@@ -208,6 +213,8 @@ Multihoming requires at least one stretch.
       cloud_ip: 10.44.44.2
       # network_cidr: 10.44.44.0/24   # optional; defaults shown
     bgp:
+      tcp_md5_keys:
+        onprem_relay: "{{ vault_onprem_relay_key }}"
       onprem_asn: 65044
       infra_asn: 65100
       workload_asn: 65200

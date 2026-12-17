@@ -25,3 +25,7 @@ evpn_aws_infra_vpn_customer_gateway_ip: ""
 evpn_aws_infra_vpn_tunnel_inside_cidrs:
   - 169.254.10.0/30
   - 169.254.11.0/30
+
+_evpn_aws_infra_wireguard_peer_ip: >-
+  {{ wireguard_peer_ip | default(evpn_aws_infra_admin_cidr.removesuffix('/32') if evpn_aws_infra_admin_cidr.endswith('/32') else '') }}
+_evpn_aws_infra_admin_cidr: "{{ evpn_aws_infra_admin_cidr | default('0.0.0.0/0', true) }}"

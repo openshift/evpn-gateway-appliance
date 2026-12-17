@@ -1,0 +1,29 @@
+---
+- name: Require the qualified development topology
+  ansible.builtin.assert:
+    that:
+      - tunnel.type == 'wireguard'
+      - groups.get('onprem_appliances', []) | length <= 1
+    fail_msg: The secured WireGuard profile supports one on-prem tunnel endpoint. Other transports and multihoming are not qualified.
+
+- name: Resolve the on-prem peers
+  ansible.builtin.include_tasks: onprem_peers.yml
+
+- name: Discover OCP frr-k8s workload peers
+  ansible.builtin.include_tasks: discover_peers.yml
+  when: groups['cloud_workload'] | default([]) | length <= 0
+
+- name: Collect the workload VTEP addresses from resolved inventory
+  ansible.builtin.set_fact:
+    _evpn_cloud_infra_workload_ips: "{{ groups['cloud_workload'] | map('extract', hostvars, 'private_ip') | list }}"
+
+- name: Require a distinct IPv4 address per fabric session
+  vars:
+    _ips: "{{ _evpn_cloud_infra_workload_ips + (_evpn_cloud_infra_onprem_peers | map(attribute='ip') | list) }}"
+  ansible.builtin.assert:
+    that:
+      - _evpn_cloud_infra_workload_ips | length > 0
+      - _ips | unique | length == _ips | length
+      - item is string and item == item | ansible.utils.ipv4('address')
+      - _evpn_cloud_infra_onprem_peers[0].ip == tunnel.onprem_ip
+  loop: "{{ _ips }}"

@@ -1,0 +1,16 @@
+[Unit]
+Description=EVPN appliance host ingress
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service
+Conflicts=shutdown.target
+Before=shutdown.target
+Wants=network-pre.target
+Before=network-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/nft --file /etc/ega-ingress.nft
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

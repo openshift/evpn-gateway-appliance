@@ -32,6 +32,7 @@ ocp_pod_network_cidr: 10.128.0.0/16  # OCP pod network in the workload VPC; over
 
 # ── BGP ───────────────────────────────────────────────────────
 bgp:
+  allow_unauthenticated_lab: true
   onprem_asn: 65044
   infra_asn: 65100
   workload_asn: 65200

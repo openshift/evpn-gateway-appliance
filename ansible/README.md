@@ -13,6 +13,10 @@ This collection is derived from an internal prototype and is intended for
 **lab/dev/test use**. See "Known limitations" below and each role's README
 for open items before broader use.
 
+See the [SSH key rotation runbook](docs/rotate-ssh-key.md) for post-bootstrap
+management access and the [appliance security qualification procedure](https://github.com/openshift/evpn-gateway-appliance/blob/main/docs/production-security.md)
+before considering production use.
+
 ## Layout
 
 ```text
@@ -232,6 +236,15 @@ contact them for non-IPsec route queries.
 Appliance deployment still calls `validate`, then `preflight`, before configuration
 to protect direct role users. AWS provisioning continues to call only the shared
 `evpn_preflight` role on localhost.
+
+Before upgrading a fabric, review the [ingress role](roles/evpn_ingress/README.md)
+and the [AWS ingress migration](roles/evpn_aws_infra/README.md).
+Record the management source networks and the on-prem WireGuard address as
+seen by the relay after NAT. Keep console access during the first rollout.
+The [relay role](roles/evpn_cloud_infra/README.md#bgp-authentication-in-a-development-fabric)
+documents per-session credentials for non-FIPS lab peers. The FRR roles refuse
+IPsec and Direct Connect deployments until each production session has a
+supported authentication path.
 
 ## Known limitations (tracked, not all fixed here)
 
