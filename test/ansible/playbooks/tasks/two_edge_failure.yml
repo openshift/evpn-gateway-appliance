@@ -1,0 +1,60 @@
+---
+- name: Disconnect the selected appliance links
+  block:
+    - name: Bring down the selected paths on appliance A
+      ansible.builtin.command: ip link set dev {{ item }} down
+      delegate_to: appliance-a
+      loop: "{{ failure.links }}"
+      changed_when: true
+
+    - name: Verify each Ethernet Segment has the expected forwarding next hops
+      vars:
+        next_hops: >-
+          {{ (overlay_es.stdout | from_json).vteps | default([])
+             | selectattr('nexthopId', 'defined') | map(attribute='vtep') | sort }}
+      ansible.builtin.command: podman exec frr vtysh -c "show evpn es {{ item.esi }} json"
+      loop:
+        - {esi: "{{ edge_a_esi }}", vteps: "{{ [appliance_b_ip] }}"}
+        - {esi: "{{ edge_b_esi }}", vteps: "{{ failure.secondary_vteps }}"}
+      register: overlay_es
+      changed_when: false
+      retries: 20
+      delay: 2
+      until: overlay_es.rc == 0 and next_hops == (item.vteps | sort)
+
+    - name: Check traffic from both endpoints after convergence
+      ansible.builtin.include_tasks: two_edge_traffic.yml
+      vars:
+        check_mac_mobility: false
+  always:
+    - name: Restore the appliance links
+      ansible.builtin.command: ip link set dev {{ item }} up
+      delegate_to: appliance-a
+      loop: "{{ failure.links }}"
+      changed_when: true
+
+    - name: Restore routes after restoring the underlay link
+      ansible.builtin.command: ip route replace {{ item }} via {{ hostvars['appliance-a'].tunnel.cloud_ip }} dev eth2
+      delegate_to: appliance-a
+      loop: [10.200.0.0/24, 10.44.44.4/30]
+      when: "'eth2' in failure.links"
+      changed_when: true
+
+- name: Wait for both appliances to return as next hops for both segments
+  vars:
+    next_hops: >-
+      {{ (recovered_es.stdout | from_json).vteps | default([])
+         | selectattr('nexthopId', 'defined') | map(attribute='vtep') | sort }}
+  ansible.builtin.command: podman exec frr vtysh -c "show evpn es {{ item }} json"
+  loop: "{{ [edge_a_esi, edge_b_esi] }}"
+  register: recovered_es
+  changed_when: false
+  retries: 45
+  delay: 5
+  until: recovered_es.rc == 0 and next_hops == (both_vteps | sort)
+
+- name: Check traffic after restoration
+  ansible.builtin.include_tasks: two_edge_traffic.yml
+  vars:
+    expected_esi: "{{ edge_a_esi }}"
+    check_mac_mobility: true

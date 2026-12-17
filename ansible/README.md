@@ -125,7 +125,7 @@ VTEP networks inside the shared `tunnel.network_cidr`. The workload imports ever
 the generated inventory makes the control node the appliance. For a remote appliance,
 write that inventory before the first provision, listing it under `onprem_appliances`.
 Keep per-host settings in `inventory/host_vars/<host>.yml`; provisioning preserves only
-`ansible_host`, `ansible_connection` and `trunk_interface`.
+`ansible_host`, `ansible_connection` and `trunk_interface` (omitted when `edge_trunks` is set).
 
 ## Teardown
 

@@ -5,9 +5,12 @@ _contract_cases:
   - description: missing infra_relay_host
     omit: [infra_relay_host]
     expect: 'missing required arguments: infra_relay_host'
-  - description: missing trunk_interface
+  - description: missing edge_trunks interface
     omit: [trunk_interface]
-    expect: 'missing required arguments: trunk_interface'
+    vars:
+      edge_trunks:
+        - {es_id: 1}
+    expect: 'missing required arguments: interface.*found in edge_trunks'
   - description: missing tunnel
     omit: [tunnel]
     expect: 'missing required arguments: tunnel'

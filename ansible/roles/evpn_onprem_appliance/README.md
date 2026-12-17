@@ -5,7 +5,7 @@ VLAN trunk interface, per-stretch VXLAN interfaces and bridges, and FRR
 configured as the on-prem VTEP.
 
 See [`meta/argument_specs.yml`](meta/argument_specs.yml) for the full input
-schema (`tunnel`, `stretches`, `trunk_interface`, `infra_relay_host`, `bgp`,
+schema (`tunnel`, `stretches`, `trunk_interface` or `edge_trunks`, `infra_relay_host`, `bgp`,
 `evpn_onprem_appliance_ipsec`, `infra_vpc_cidr`, `workload_vpc_cidr`, `ocp_pod_network_cidr`). The latter
 three (plus `tunnel.network_cidr`) all default to the lab/dev values below if
 left unset — only override them if your VPC/pod-network CIDRs differ.
@@ -162,9 +162,9 @@ against `onprem_appliances` and the relay checks against `cloud_infra`.
   `templates/frr-onprem-appliance.conf.j2`.
 - One appliance in `onprem_appliances` uses single-link mode. Two appliances
   use all-active multihoming and require an upstream LACP-capable Ethernet
-  Segment. The role creates a persistent NetworkManager bond profile.
-- The fixed ESI allows one multihomed appliance pair per EVPN domain. A second
-  pair would advertise the same ESI.
+  Segment. The role creates persistent NetworkManager bond and member profiles.
+- With the default ES ID, deploy one appliance pair per EVPN domain. Explicit
+  ES IDs must be unique across appliance pairs in the domain.
 
 Both modes attach fixed-VNI VXLAN interfaces to the shared VLAN-aware bridge
 as access ports. Each gateway SVI lives on the corresponding VLAN interface.
@@ -173,24 +173,26 @@ uses the shared anycast SVI MAC.
 
 With multihoming, the role works around an FRR bug: a MAC learned on the bond before its
 Ethernet Segment attaches is advertised without the ESI. After every FRR container start
-and every deploy, `/etc/ega/es-fdb-flush.sh` waits up to 30 seconds for the bond's local
+and every deploy, the role runs `/etc/ega/es-fdb-flush.sh` for each edge bond. Each check
+waits up to 30 seconds for that bond's local
 ES. Only if a local MAC on the bond lacks the ESI does it flush the bond's non-permanent
 FDB entries (including non-permanent static ones) once and log `ES_FDB_FLUSHED` with those
 MACs. A flush can cause brief flooding or loss. Failures of the check are ignored. A
 zebra-only restart inside the container is not covered; redeploy to repair it. Remove the
 hook once the pinned FRR image has the fix.
 
-The role manages the physical trunk's NetworkManager profile as
+The role manages each physical trunk's NetworkManager profile as
 `ega-trunk-<nic>` in both modes. Applying the role can rename an active profile
-on the selected NIC. Changing `trunk_interface` releases the previous trunk
-if its device is still present and removes its saved profile if the device is gone.
-Release detaches the trunk, renames its profile to the interface name, and
-preserves settings such as MTU. Teardown releases the selected trunk in either
-mode and uses the normal networking reconcile with no stretches. It also removes
-saved trunk profiles for missing NICs and the IPsec VTEP and its routing rules.
-In single-appliance mode, redeploying with no stretches
-also releases the trunk, and an existing bond can serve as the selected trunk.
-Multihoming requires at least one stretch.
+The role manages each physical trunk's NetworkManager profile as
+`ega-trunk-<nic>` in both modes. Applying the role can rename an active profile
+on a selected NIC. Removing or replacing a trunk releases its profile if the
+device is present and removes its saved profile if the device is gone. Release
+detaches the trunk, renames its profile to the interface name, and preserves
+settings such as MTU. Teardown releases all selected trunks and uses the normal
+networking reconcile with no stretches. It also removes saved trunk profiles
+for missing NICs and the IPsec VTEP and its routing rules. In single-appliance
+mode, redeploying with no stretches also releases the trunk, and an existing
+bond can serve as the selected trunk. Multihoming requires at least one stretch.
 
 ## Example
 
@@ -236,3 +238,17 @@ with both relays' distinct `tunnel.cloud_ip` addresses. Set each appliance's
 `tunnel.cloud_ip` to one of those addresses for uplink discovery. With IPsec,
 FRR uses the relay `private_ip` addresses reached through AWS. BFD is enabled
 on both relay sessions.
+
+For a customer edge pair, replace `trunk_interface` with `edge_trunks` on
+both appliances:
+
+```yaml
+edge_trunks:
+  - {interface: eth1, es_id: 1}
+  - {interface: eth3, es_id: 2}
+```
+
+Use matching ES IDs on the two appliances. Interface names may differ.
+Every bond carries all VLANs in `stretches`. Configure the customer edges
+so one edge forwards all of those VLANs at a time. The role configures the
+appliance bonds and Ethernet Segments. The customer edges control switchover.

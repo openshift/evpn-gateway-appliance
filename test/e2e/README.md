@@ -91,6 +91,13 @@ The scenario uses distinct appliance ASNs and two relays. The earlier appliance 
 `allowas-in`. With unique ASNs, the relays preserve the original VTEP next hops and
 neither appliance needs a direct peer session or relaxed AS-path loop checks.
 
+The `two-edge` scenario uses the same routed fabric and adds a second customer
+edge bundle. Both bundles carry all stretch VLANs. The test validates both
+ESIs, exercises a link and appliance forwarding outage, then moves the same
+VLAN 100 endpoint between the edges after taking each active edge down in
+turn. It checks the workload VTEP's MAC-to-ESI update and bidirectional
+reachability. The customer bridge models the active/standby handoff for the lab.
+
 ## CORENET-7503 end-to-end HA
 
 The `multihoming` scenario connects a multihomed pair of appliances and a shared LACP

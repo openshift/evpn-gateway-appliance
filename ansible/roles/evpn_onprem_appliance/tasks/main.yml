@@ -100,7 +100,9 @@
     dest: /etc/systemd/system/frr-container.service.d/50-ega-es-flush.conf
     content: |
       [Service]
-      ExecStartPost=-/usr/bin/timeout -k 1s 30s /etc/ega/es-fdb-flush.sh {{ _evpn_onprem_appliance_trunk_port }}
+      {% for edge in _evpn_onprem_appliance_edges %}
+      ExecStartPost=-/usr/bin/timeout -k 1s 30s /etc/ega/es-fdb-flush.sh {{ edge.port }}
+      {% endfor %}
     mode: "0644"
   when: _evpn_onprem_appliance_multihoming
 
@@ -117,10 +119,11 @@
   ansible.builtin.systemd:
     daemon_reload: true
 
-# Check on every deploy: reload or nmstate may have just attached the ES.
+# Check each segment on every deploy: reload or nmstate may have just attached it.
 - name: Flush the ES FDB after reconciling FRR
   ansible.builtin.command:
-    argv: [timeout, -k, 1s, 30s, /etc/ega/es-fdb-flush.sh, "{{ _evpn_onprem_appliance_trunk_port }}"]
+    argv: [timeout, -k, 1s, 30s, /etc/ega/es-fdb-flush.sh, "{{ item }}"]
+  loop: "{{ _evpn_onprem_appliance_edges | map(attribute='port') | list }}"
   register: _evpn_onprem_appliance_es_flush_result
   changed_when: _evpn_onprem_appliance_es_flush_result.stdout.startswith('ES_FDB_FLUSHED ')
   failed_when: false

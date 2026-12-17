@@ -34,13 +34,13 @@
 - name: Seed the desired profile names with the trunk and bridge profiles
   ansible.builtin.set_fact:
     _evpn_onprem_appliance_desired_conns: >-
-      {{ ['ega-bridge-trunk', _evpn_onprem_appliance_trunk_profile]
+      {{ (['ega-bridge-trunk'] + (_evpn_onprem_appliance_edges | map(attribute='trunk_profile') | list))
          if _evpn_onprem_appliance_nm_stretches | length > 0 else [] }}
 
-- name: Add the multihoming bond profile name
+- name: Add the multihoming bond profile names
   ansible.builtin.set_fact:
     _evpn_onprem_appliance_desired_conns: >-
-      {{ _evpn_onprem_appliance_desired_conns + [_evpn_onprem_appliance_bond_profile] }}
+      {{ _evpn_onprem_appliance_desired_conns + (_evpn_onprem_appliance_edges | map(attribute='bond_profile') | list) }}
   when: _evpn_onprem_appliance_nm_stretches | length > 0 and _evpn_onprem_appliance_multihoming
 
 - name: Add the IPsec VTEP profile name
@@ -72,7 +72,8 @@
       {{ (_evpn_onprem_appliance_state.stdout | from_yaml).interfaces
          | selectattr('profile-name', 'defined')
          | selectattr('profile-name', 'match', _evpn_onprem_appliance_trunk_profile_pattern)
-         | rejectattr('name', 'in', [trunk_interface] if _evpn_onprem_appliance_nm_stretches | length > 0 else [])
+         | rejectattr('name', 'in', (_evpn_onprem_appliance_edges | map(attribute='interface') | list)
+                      if _evpn_onprem_appliance_nm_stretches | length > 0 else [])
          | map(attribute='name') | list }}
 
 - name: Build the absent interface list (our profiles no longer desired)
@@ -96,8 +97,7 @@
          | map(attribute='name')
          | reject('in', _evpn_onprem_appliance_absent)
          | reject('in', _evpn_onprem_appliance_release_trunks)
-         | reject('equalto', _evpn_onprem_appliance_trunk_port if _evpn_onprem_appliance_nm_stretches | length > 0 else '')
-         | reject('equalto', trunk_interface if _evpn_onprem_appliance_nm_stretches | length > 0 else '') | list }}
+         | reject('in', _evpn_onprem_appliance_access_interfaces if _evpn_onprem_appliance_nm_stretches | length > 0 else []) | list }}
 
 # ── Render + apply ──────────────────────────────────────────────
 # An already-empty network needs no apply or state files on repeated teardown.

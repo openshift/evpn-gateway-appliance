@@ -11,6 +11,11 @@
       register: _multihoming_trunk_uuid
       changed_when: false
 
+    - name: Read the second edge's managed profile settings
+      ansible.builtin.command: nmcli --get-values connection.uuid,802-3-ethernet.mtu connection show id ega-trunk-trunk1
+      register: _second_edge_profile
+      changed_when: false
+
 - name: Reconfigure the appliance without its multihoming peer
   ansible.builtin.import_playbook: ../resources/converge.yml
 
@@ -30,10 +35,16 @@
       register: _active_trunk_uuid
       changed_when: false
 
+    - name: Read the released second edge profile
+      ansible.builtin.command: nmcli --get-values connection.uuid,802-3-ethernet.mtu connection show id trunk1
+      register: _released_second_edge_profile
+      changed_when: false
+
     - name: Assert that the bridge uses the physical trunk and the bond is gone
       vars:
         _interfaces: "{{ (_network.stdout | from_json).interfaces }}"
         _trunk: "{{ _interfaces | selectattr('name', 'equalto', trunk_interface) | first }}"
+        _second_trunk: "{{ _interfaces | selectattr('name', 'equalto', 'trunk1') | first }}"
         _bridge: "{{ _interfaces | selectattr('name', 'equalto', 'trunk-br') | first }}"
       ansible.builtin.assert:
         that:
@@ -41,8 +52,11 @@
           - _trunk['profile-name'] == 'ega-trunk-' ~ trunk_interface
           - _multihoming_trunk_uuid.stdout | length > 0
           - _active_trunk_uuid.stdout == _multihoming_trunk_uuid.stdout
+          - not (_second_trunk.controller | default(''))
+          - _released_second_edge_profile.stdout_lines == _second_edge_profile.stdout_lines
           - trunk_interface in _bridge.bridge.port | map(attribute='name') | list
           - _interfaces | selectattr('name', 'equalto', 'trunk-bond1') | list | length == 0
+          - _interfaces | selectattr('name', 'equalto', 'trunk-es2') | list | length == 0
 
 - name: Change the selected trunk and verify profile cleanup
   hosts: ega-molecule
@@ -50,10 +64,10 @@
   vars_files:
     - ../resources/deploy_vars.yml
   vars:
-    spare_trunk: trunk1
+    spare_trunk: trunk2
   tasks:
     - name: Create a spare trunk device
-      ansible.builtin.command: ip link add {{ spare_trunk }} type veth peer name cpe1
+      ansible.builtin.command: ip link add {{ spare_trunk }} type veth peer name cpe2
       changed_when: true
 
     - name: Mark the spare trunk NetworkManager-managed
@@ -125,7 +139,7 @@
   hosts: ega-molecule
   gather_facts: false
   vars:
-    spare_trunk: trunk1
+    spare_trunk: trunk2
   tasks:
     - name: Read the released profile's UUID and MTU
       ansible.builtin.command: >-
@@ -160,3 +174,87 @@
 
 - name: Verify that role-owned profiles are gone and the physical trunk survives
   ansible.builtin.import_playbook: ../teardown/verify.yml
+
+- name: Restore both edges for the multihomed profile lifecycle checks
+  ansible.builtin.import_playbook: converge.yml
+
+- name: Reconcile and release both trunks with the multihomed inventory
+  hosts: ega-molecule
+  gather_facts: false
+  vars_files:
+    - ../resources/deploy_vars.yml
+  vars:
+    test_edges:
+      - {interface: "{{ trunk_interface }}", es_id: 1}
+      - {interface: trunk1, es_id: 2}
+  tasks:
+    - name: Read both managed profile UUIDs and MTUs
+      ansible.builtin.command: >-
+        nmcli --get-values connection.uuid,802-3-ethernet.mtu connection show id ega-trunk-{{ item.interface }}
+      loop: "{{ test_edges }}"
+      register: _pair_profiles_before
+      changed_when: false
+
+    - name: Reapply both trunks
+      ansible.builtin.include_role:
+        name: network.evpn_gateway.evpn_onprem_appliance
+        tasks_from: nm_networking
+      vars:
+        edge_trunks: "{{ test_edges }}"
+
+    - name: Read both profile settings after reapplying
+      ansible.builtin.command: >-
+        nmcli --get-values connection.uuid,802-3-ethernet.mtu connection show id ega-trunk-{{ item.interface }}
+      loop: "{{ test_edges }}"
+      register: _pair_profiles_after
+      changed_when: false
+
+    - name: Verify reapply preserves both profiles
+      ansible.builtin.assert:
+        that: (_pair_profiles_after.results | map(attribute='stdout') | list) == (_pair_profiles_before.results | map(attribute='stdout') | list)
+
+    - name: Remove the second edge from the multihomed deployment
+      ansible.builtin.include_role:
+        name: network.evpn_gateway.evpn_onprem_appliance
+        tasks_from: nm_networking
+      vars:
+        edge_trunks: "{{ test_edges[:1] }}"
+
+    - name: Read the bridge and physical ports after removing one edge
+      ansible.builtin.command: nmstatectl show --json
+      register: _one_edge_network
+      changed_when: false
+
+    - name: Verify the first bond remains attached and the second trunk is released
+      vars:
+        _interfaces: "{{ (_one_edge_network.stdout | from_json).interfaces }}"
+        _first: "{{ _interfaces | selectattr('name', 'equalto', 'trunk-bond1') | first }}"
+        _released: "{{ _interfaces | selectattr('name', 'equalto', 'trunk1') | first }}"
+      ansible.builtin.assert:
+        that:
+          - _first.controller == 'trunk-br'
+          - not (_released.controller | default(''))
+          - _interfaces | selectattr('name', 'equalto', 'trunk-es2') | list | length == 0
+
+    - name: Restore the second edge before tearing down the fabric
+      ansible.builtin.include_role:
+        name: network.evpn_gateway.evpn_onprem_appliance
+        tasks_from: nm_networking
+      vars:
+        edge_trunks: "{{ test_edges }}"
+
+    - name: Tear down the two-edge deployment
+      ansible.builtin.include_role:
+        name: network.evpn_gateway.evpn_onprem_appliance
+        tasks_from: teardown
+
+    - name: Read both released profiles under the interface names
+      ansible.builtin.command: >-
+        nmcli --get-values connection.uuid,802-3-ethernet.mtu connection show id {{ item.interface }}
+      loop: "{{ test_edges }}"
+      register: _released_pair_profiles
+      changed_when: false
+
+    - name: Verify both physical profiles survived teardown
+      ansible.builtin.assert:
+        that: (_released_pair_profiles.results | map(attribute='stdout') | list) == (_pair_profiles_before.results | map(attribute='stdout') | list)

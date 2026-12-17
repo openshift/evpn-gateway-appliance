@@ -27,7 +27,7 @@
   delay: 5
   until: >-
     _evpn_onprem_appliance_health_es.rc == 0 and
-    _evpn_onprem_appliance_health_local_segments | length > 0 and
+    _evpn_onprem_appliance_health_local_segments | length == (edge_trunks | default([1]) | length) and
     (_evpn_onprem_appliance_health_local_segments | rejectattr('flags', 'contains', 'operUp') | list | length == 0)
   when: groups.get('onprem_appliances', []) | length == 2
 

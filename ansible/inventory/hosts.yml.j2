@@ -11,7 +11,9 @@ all:
 {% if hv.ansible_connection is defined or h not in hostvars %}
           ansible_connection: {{ hv.ansible_connection | default('local') }}
 {% endif %}
+{% if hv.edge_trunks is not defined %}
           trunk_interface: {{ hv.trunk_interface | default('trunk0') | to_json }}
+{% endif %}
 {% endfor %}
 
     cloud_infra:

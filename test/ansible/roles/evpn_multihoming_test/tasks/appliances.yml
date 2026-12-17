@@ -125,5 +125,6 @@
 - name: Require the unchanged redeploy to check the ES FDB without flushing
   ansible.builtin.assert:
     that:
-      - _evpn_onprem_appliance_es_flush_result.rc == 0
+      - (_evpn_onprem_appliance_es_flush_result.results | map(attribute='item') | list) == ['trunk-bond1']
+      - (_evpn_onprem_appliance_es_flush_result.results | map(attribute='rc') | list) == [0]
       - _evpn_onprem_appliance_es_flush_result is not changed
