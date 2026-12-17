@@ -91,6 +91,49 @@ The scenario uses distinct appliance ASNs and two relays. The earlier appliance 
 `allowas-in`. With unique ASNs, the relays preserve the original VTEP next hops and
 neither appliance needs a direct peer session or relaxed AS-path loop checks.
 
+## EVPN multihoming and relay HA
+
+- Exercise the collection's normal deploy playbook. Use the test collection
+  for lab setup, fault injection, and assertions.
+- Keep cluster bootstrap shared. Apply scenario-specific workload objects, such
+  as CUDNs and route advertisements, through Ansible test fixtures. Verify
+  workload EVPN state after applying the fixtures and before injecting faults.
+  Keep product health checks independent of that seeded workload state, and
+  track any remaining coupling as follow-up.
+- Match the lab's data path to the production design before injecting faults.
+  In production the relays carry only the EVPN control plane and VXLAN travels
+  between VTEPs through the transit gateway; routing lab data through a relay
+  would make a relay outage test data-path failover instead of control-plane
+  failover.
+- Name the fault precisely. Access-link loss, uplink loss, appliance outage,
+  FRR restart, and relay loss exercise different behavior, and each is detected
+  differently. State whether a convergence check waits on BFD or the BGP hold
+  timer, and size its retry window to that mechanism. Keep carrier loss and
+  BFD-session loss separate: dropping a BFD session while the carrier stays up
+  can take a different detection and withdrawal path than a physical link
+  failure.
+- Close alternate lab paths when emulating a link failure. A relay cut from the
+  fabric can still reach the workload through the lab management network, so add
+  a blocking route and keep the intended fault the only path being exercised.
+- Verify the relevant route or VTEP next hop as well as traffic in both directions
+  after convergence. When reporting zero loss, state the observation window.
+- When a scenario's inventory or topology is reworked, check every playbook and
+  role that consumes it. A play whose host group no longer exists matches no
+  hosts and exits successfully, so a shared-scenario change can silently turn
+  another test into a no-op.
+- Document lab actions that substitute for production behavior. For example,
+  manually taking down the access link after FRR requests `protodown` tests
+  failover once access is withdrawn. Record the platform for such
+  kernel-dependent behavior: the request was rejected by the guest kernel on
+  both QEMU virtio and VMware VMXNET3 NICs, and automatic withdrawal needs
+  validation per target NIC and driver.
+- Use packet captures or equivalent frame-level assertions for flood suppression
+  and split horizon. Known-unicast reachability leaves duplicate delivery and
+  reflection onto the originating Ethernet Segment unverified.
+- Keep regressions that only pass with an unreleased payload opt-in. Run the
+  stock and candidate payloads in the same lab as negative and positive
+  controls, and record each run's image digests and kernel version.
+
 ## CORENET-7503 end-to-end HA
 
 The `multihoming` scenario connects a multihomed pair of appliances and a shared LACP
