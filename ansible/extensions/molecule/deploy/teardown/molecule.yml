@@ -29,6 +29,8 @@ provisioner:
             private_ip: 10.200.0.1
     group_vars:
       all:
+        # The location prepare.yml fills and verify.yml checks.
+        wg_key_cache_dir: "{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}/../.wg-keys"
         infra_relay_host: ega-teardown-relay
         trunk_interface: trunk0
         tunnel:

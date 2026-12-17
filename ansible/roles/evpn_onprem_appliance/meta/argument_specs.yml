@@ -8,6 +8,12 @@ argument_specs:
         the VLAN trunk on a physical interface, per-stretch VXLAN interfaces
         and bridges, and FRR configured as the on-prem VTEP.
     options: &role_options
+      wg_key_cache_dir:
+        type: path
+        description: >-
+          Controller directory that caches the WireGuard keys as keys.yml; the same variable and default as the
+          evpn_cloud_infra role, which this role calls for the keys. Set it for every host, so both roles use one
+          directory.
       infra_relay_host:
         type: str
         required: true

@@ -144,7 +144,7 @@ the OCP workload peers. Standalone dev/test VTEPs are managed separately by the
 test collection's teardown playbook.
 
 AWS resources, installed packages, embedded images, host-wide IP-forwarding
-settings and the controller's `.wg-keys/keys.yml` cache are retained. Delete cached
+settings and the controller's WireGuard key cache (`keys.yml` in `wg_key_cache_dir`, by default `.wg-keys/` beside the first inventory source, or inside it when that is a directory) are retained. Delete cached
 keys separately if retiring the deployment; `teardown-aws.yml` destroys the AWS
 resources.
 

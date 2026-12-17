@@ -17,6 +17,19 @@ argument_specs:
         type: str
         default: app=frr-k8s
         description: Label selector matching frr-k8s pods.
+      wg_key_cache_dir:
+        type: path
+        description: >-
+          Controller directory that caches the WireGuard keys as keys.yml. The role owns it and creates it with
+          mode 0700, so use a directory kept for this deployment. An absolute path, or one starting with ~, and
+          not empty. Set it for every host, in the inventory or with -e, so every role call uses one directory.
+          Defaults to .wg-keys beside the first inventory source (the directory itself when that is a directory),
+          or beside the playbooks directory when the source is not a path, such as a host list. A deployment then
+          has its own cache and key pair outside the installed collection. Inventory files in one directory share
+          its cache: set the variable per deployment then. In an execution environment the directory must be
+          persistent storage, or the keys are read back from the hosts' wg0.conf each run. For a file-backed
+          inventory, a cache left at the old default, ansible/.wg-keys, is not read: copy it to the new directory
+          to keep it.
       private_ip:
         type: str
         required: true

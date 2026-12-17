@@ -73,4 +73,19 @@ against `cloud_infra` and the appliance checks against `onprem_appliances`.
   `maximum-prefix`; see `templates/frr-infra-relay.conf.j2`.
 - WireGuard key generation/loading (`tasks/wireguard_keys.yml`) only runs
   for `tunnel.type: wireguard`; every task touching key material sets
-  `no_log: true`.
+  `no_log: true`. The controller cache is `keys.yml` in `wg_key_cache_dir`, by default
+  `.wg-keys` beside the first inventory source (the directory itself when that is a directory; beside
+  the playbooks' directory when the source is a host list), so a deployment keeps its own key pair outside the installed collection. Set `wg_key_cache_dir` for every host to use another absolute
+  directory; the role owns it, keeps it at mode 0700 and writes a `.gitignore` of `*` into it. In an execution environment it must be
+  persistent storage. Inventory files in one directory share its cache: set `wg_key_cache_dir` per deployment
+  then. An inventory given as a host list uses the old location, `.wg-keys` beside the
+  playbooks directory (`ansible/.wg-keys` in a source checkout); for a
+  file-backed inventory a cache left there is not read, so copy it to the new directory to keep it. Without the cache, as in an
+  execution environment, it reuses the private keys in `/etc/wireguard/wg0.conf`
+  on the `cloud_infra` hosts and each appliance's `infra_relay_host` (server) and
+  the `onprem_appliances` hosts (client), and generates only a missing one. Every
+  one of those hosts must then be reachable, and a deployed relay needs its
+  appliance in the inventory. Hosts of one type that hold different keys stop the play, which names them.
+  A key generated in a run limited with `--limit` reaches hosts outside the limit only when they are deployed.
+  Only `onprem_appliances` hosts whose `tunnel.type` is `wireguard` count. To rotate the keys,
+  remove the cached `keys.yml` and `/etc/wireguard/wg0.conf` on those hosts, then rerun.

@@ -14,7 +14,7 @@ files=$(tar tzf "$tarball")
 # Keep in sync with build_ignore in galaxy.yml.
 allowed='^(MANIFEST\.json|FILES\.json|README\.md|LICENSE|galaxy\.yml|bindep\.txt|requirements\.txt|meta/|roles/|plugins/|playbooks/|docs/|changelogs/|tests/$|tests/sanity/)'
 
-if grep -Ev "$allowed" <<<"$files"; then
+if grep -Ev "$allowed" <<<"$files" || grep -E '(^|/)\.wg-keys(/|$)' <<<"$files"; then
   echo "error: unapproved paths in tarball (see above)" >&2
   exit 1
 fi
