@@ -6,6 +6,7 @@
 #   make ci-image              just build the CI image
 #   make appliance-image       build image/rhel10 on the host
 #   make nested-ci-appliance-image       build the :ci appliance, then the nested child, on the host
+#   make vsphere-appliance-image         build the :dev vSphere derivative on the host
 #
 # OFFLINE is forwarded into the container; TERMS (a file kept outside the repo) is
 # bind-mounted read-only and its in-container path passed through.
@@ -39,7 +40,7 @@ container-default: ci-image
 else
 # Forward the named goals into a single container run: the first builds the image and
 # runs them, the rest are no-ops. The appliance targets build on the host.
-FWD := $(filter-out ci-image ee-image appliance-image ci-appliance-image nested-ci-appliance-image,$(MAKECMDGOALS))
+FWD := $(filter-out ci-image ee-image appliance-image ci-appliance-image nested-ci-appliance-image vsphere-appliance-image,$(MAKECMDGOALS))
 ifneq ($(FWD),)
 .PHONY: $(FWD)
 $(firstword $(FWD)): ci-image
@@ -109,3 +110,18 @@ nested-ci-appliance-image: ci-appliance-image
 		--build-arg APPLIANCE_IMAGE=$(APPLIANCE_IMAGE) \
 		-t "$(NESTED_CI_TAG)" \
 		image/rhel10
+
+# vSphere derivative (image/rhel10-vsphere). Host-side like appliance-image, but no registry auth
+# by default: the generic EGA is an explicit input (EGA_BASE), normally already built locally.
+# For shared/release builds pass EGA_BASE=<generic EGA digest>.
+VSPHERE_APPLIANCE_TAG ?= localhost/evpn-appliance-rhel10-vsphere:dev
+EGA_BASE ?= localhost/evpn-appliance-rhel10:dev
+
+.PHONY: vsphere-appliance-image
+vsphere-appliance-image:
+	@test -n "$(CONTAINER_ENGINE)" || { echo "no podman/docker found" >&2; exit 1; }
+	$(CONTAINER_ENGINE) build \
+		-f image/rhel10-vsphere/Containerfile \
+		-t "$(VSPHERE_APPLIANCE_TAG)" \
+		--build-arg EGA_BASE=$(EGA_BASE) \
+		image/rhel10-vsphere

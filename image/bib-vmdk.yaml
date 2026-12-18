@@ -1,0 +1,3 @@
+bootc-builder-image: registry.redhat.io/rhel9/bootc-image-builder@sha256:<approved>
+source-image: localhost/evpn-appliance-rhel10-vsphere@sha256:<nudged>
+tagged-as: registry.redhat.io/<evpn-namespace>/<evpn-vsphere-repository>:<update-channel>
