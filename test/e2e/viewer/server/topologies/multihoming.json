@@ -1,0 +1,136 @@
+{
+  "id": "multihoming",
+  "clab": "multihoming.clab.yml",
+  "name": "Multihoming lane (relay HA, kind speakers)",
+  "description": "The all-active multihoming e2e lane: appliance-a/b form one Ethernet Segment behind the edge host's LACP bundle, two relays carry the EVPN control plane through the transport gateway (tgw), and three frr-k8s speakers in kind terminate the cloud side of the VXLAN stretch. Nodes and links come from the clab file; this sidecar adds layout, roles, the kind pods and the logical sessions.",
+  "family": "multihoming",
+  "groupsList": [
+    { "id": "onprem", "label": "On-prem (edge + EVPN appliances)" },
+    { "id": "fabric", "label": "Transport fabric (tgw + relays)" },
+    { "id": "cloud", "label": "Cloud (kind cluster)" }
+  ],
+  "groups": {
+    "edge-host": "onprem",
+    "appliance-a": "onprem",
+    "appliance-b": "onprem",
+    "tgw": "fabric",
+    "relay-a": "fabric",
+    "relay-b": "fabric",
+    "ega-kind-br": "cloud",
+    "speaker-1": "cloud",
+    "speaker-2": "cloud",
+    "speaker-3": "cloud",
+    "ha-probe": "cloud"
+  },
+  "roles": {
+    "edge-host": "edge",
+    "appliance-a": "vtep",
+    "appliance-b": "vtep",
+    "tgw": "transport",
+    "relay-a": "relay",
+    "relay-b": "relay",
+    "ega-kind-br": "bridge"
+  },
+  "coordinates": {
+    "edge-host": { "x": 120, "y": 280 },
+    "appliance-a": { "x": 320, "y": 190 },
+    "appliance-b": { "x": 320, "y": 380 },
+    "tgw": { "x": 540, "y": 280 },
+    "relay-a": { "x": 720, "y": 190 },
+    "relay-b": { "x": 720, "y": 380 },
+    "ega-kind-br": { "x": 900, "y": 280 },
+    "speaker-1": { "x": 1080, "y": 190 },
+    "speaker-2": { "x": 1080, "y": 280 },
+    "speaker-3": { "x": 1080, "y": 380 },
+    "ha-probe": { "x": 1260, "y": 280 }
+  },
+  "virtualNodes": {
+    "speaker-1": {
+      "label": "speaker-1",
+      "role": "speaker",
+      "x": 1080, "y": 190,
+      "detail": "frr-k8s daemon pod: advertises the workload VTEP into EVPN over BGP with BFD. Created by the kind cluster setup, not by containerlab.",
+      "virtual": true,
+      "sources": [
+        { "label": "frr-k8s manifests", "path": "test/e2e/kind/manifests" },
+        { "label": "kind cluster setup", "path": "test/e2e/kind/setup-cluster.sh" }
+      ]
+    },
+    "speaker-2": {
+      "label": "speaker-2",
+      "role": "speaker",
+      "x": 1080, "y": 280,
+      "detail": "frr-k8s daemon pod: advertises the workload VTEP into EVPN over BGP with BFD. Created by the kind cluster setup, not by containerlab.",
+      "virtual": true,
+      "sources": [
+        { "label": "frr-k8s manifests", "path": "test/e2e/kind/manifests" },
+        { "label": "kind cluster setup", "path": "test/e2e/kind/setup-cluster.sh" }
+      ]
+    },
+    "speaker-3": {
+      "label": "speaker-3",
+      "role": "speaker",
+      "x": 1080, "y": 380,
+      "detail": "frr-k8s daemon pod: advertises the workload VTEP into EVPN over BGP with BFD. Created by the kind cluster setup, not by containerlab.",
+      "virtual": true,
+      "sources": [
+        { "label": "frr-k8s manifests", "path": "test/e2e/kind/manifests" },
+        { "label": "kind cluster setup", "path": "test/e2e/kind/setup-cluster.sh" }
+      ]
+    },
+    "ha-probe": {
+      "label": "ha-probe",
+      "role": "workload",
+      "x": 1260, "y": 280,
+      "detail": "Probe pod on the production EVPN stretch network; the ping target proving the VXLAN data plane during failovers.",
+      "virtual": true,
+      "sources": [
+        { "label": "Probe manifest", "path": "test/ansible/playbooks/files/ha-probe.yml" },
+        { "label": "Multihoming workload checks", "path": "test/ansible/roles/evpn_multihoming_test/tasks/workload.yml" }
+      ]
+    }
+  },
+  "virtualLinks": [
+    { "source": "appliance-a", "target": "relay-a", "kind": "session", "label": "BGP+BFD", "note": "EVPN/BGP peering over the routed underlay (via tgw); BFD provides fast failure detection." },
+    { "source": "appliance-a", "target": "relay-b", "kind": "session", "label": "BGP+BFD", "note": "EVPN/BGP peering over the routed underlay (via tgw); BFD provides fast failure detection." },
+    { "source": "appliance-b", "target": "relay-a", "kind": "session", "label": "BGP+BFD", "note": "EVPN/BGP peering over the routed underlay (via tgw); BFD provides fast failure detection." },
+    { "source": "appliance-b", "target": "relay-b", "kind": "session", "label": "BGP+BFD", "note": "EVPN/BGP peering over the routed underlay (via tgw); BFD provides fast failure detection." },
+    { "source": "relay-a", "target": "speaker-1", "kind": "session", "label": "BGP+BFD", "note": "EVPN/BGP peering with a workload speaker through the kind bridge." },
+    { "source": "relay-a", "target": "speaker-2", "kind": "session", "label": "BGP+BFD", "note": "EVPN/BGP peering with a workload speaker through the kind bridge." },
+    { "source": "relay-a", "target": "speaker-3", "kind": "session", "label": "BGP+BFD", "note": "EVPN/BGP peering with a workload speaker through the kind bridge." },
+    { "source": "relay-b", "target": "speaker-1", "kind": "session", "label": "BGP+BFD", "note": "EVPN/BGP peering with a workload speaker through the kind bridge." },
+    { "source": "relay-b", "target": "speaker-2", "kind": "session", "label": "BGP+BFD", "note": "EVPN/BGP peering with a workload speaker through the kind bridge." },
+    { "source": "relay-b", "target": "speaker-3", "kind": "session", "label": "BGP+BFD", "note": "EVPN/BGP peering with a workload speaker through the kind bridge." },
+    { "source": "ega-kind-br", "target": "speaker-1", "kind": "physical", "note": "Pod networking on the kind bridge (not a clab link)." },
+    { "source": "ega-kind-br", "target": "speaker-2", "kind": "physical", "note": "Pod networking on the kind bridge (not a clab link)." },
+    { "source": "ega-kind-br", "target": "speaker-3", "kind": "physical", "note": "Pod networking on the kind bridge (not a clab link)." },
+    { "source": "edge-host", "target": "ha-probe", "kind": "overlay", "label": "VXLAN", "note": "VXLAN data path across the stretch; the logical path the ping checks exercise." }
+  ],
+  "nodeSources": {
+    "edge-host": [
+      { "label": "Edge LACP script", "path": "test/e2e/topology/multihoming-edge.sh" },
+      { "label": "Edge checks (test role)", "path": "test/ansible/roles/evpn_multihoming_test/tasks/edge.yml" }
+    ],
+    "appliance-a": [
+      { "label": "Deploying role: evpn_onprem_appliance", "path": "ansible/roles/evpn_onprem_appliance/tasks/main.yml" },
+      { "label": "FRR configuration role", "path": "ansible/roles/evpn_frr/tasks/main.yml" },
+      { "label": "Multihoming appliance checks", "path": "test/ansible/roles/evpn_multihoming_test/tasks/appliances.yml" }
+    ],
+    "appliance-b": [
+      { "label": "Deploying role: evpn_onprem_appliance", "path": "ansible/roles/evpn_onprem_appliance/tasks/main.yml" },
+      { "label": "FRR configuration role", "path": "ansible/roles/evpn_frr/tasks/main.yml" },
+      { "label": "Multihoming appliance checks", "path": "test/ansible/roles/evpn_multihoming_test/tasks/appliances.yml" }
+    ],
+    "relay-a": [
+      { "label": "Deploying role: evpn_cloud_infra", "path": "ansible/roles/evpn_cloud_infra/tasks/main.yml" },
+      { "label": "Relay HA checks", "path": "test/ansible/playbooks/relay_ha.yml" }
+    ],
+    "relay-b": [
+      { "label": "Deploying role: evpn_cloud_infra", "path": "ansible/roles/evpn_cloud_infra/tasks/main.yml" },
+      { "label": "Relay HA checks", "path": "test/ansible/playbooks/relay_ha.yml" }
+    ],
+    "ega-kind-br": [
+      { "label": "kind cluster setup", "path": "test/e2e/kind/setup-cluster.sh" }
+    ]
+  }
+}

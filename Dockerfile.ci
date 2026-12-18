@@ -176,6 +176,29 @@ RUN dest=/opt/ega/e2e && \
     chmod -R a+rX "${dest}"
 SHELL ["/bin/sh", "-c"]
 
+# Standalone topology-viewer build (test/e2e/viewer). The e2e lane bakes each
+# scenario run into a self-contained HTML artifact (e2e-viewer-summary.html in
+# EGA_ARTIFACT_DIR) that OpenShift Prow's Spyglass `html` lens renders inline:
+# the lens is configured to pick up artifacts matching .*-summary.*\.html (see
+# the lens regex list in openshift/release core-services/prow/02_config/
+# _config.yaml), so the name is load-bearing -- do not rename it without
+# updating that config. Node and npm come from the base image, as for the
+# markdownlint step above. Layer order keeps the heavy npm ci keyed on the
+# lockfiles only; the ui build's node_modules are pruned afterward so just
+# ui/dist plus the server's two runtime deps (js-yaml for the clab parsing in
+# the export, express unused there) stay in the image.
+COPY test/e2e/viewer/ui/package.json test/e2e/viewer/ui/package-lock.json /src/test/e2e/viewer/ui/
+COPY test/e2e/viewer/server/package.json test/e2e/viewer/server/package-lock.json /src/test/e2e/viewer/server/
+RUN tmp="$(mktemp -d)" && \
+    npm_config_cache="$tmp" NODE_COMPILE_CACHE="$tmp" \
+        npm ci --prefix /src/test/e2e/viewer/ui --ignore-scripts --engine-strict --no-audit --no-fund && \
+    npm_config_cache="$tmp" NODE_COMPILE_CACHE="$tmp" \
+        npm ci --prefix /src/test/e2e/viewer/server --ignore-scripts --no-audit --no-fund && \
+    rm -rf "$tmp"
+COPY test/e2e/viewer /src/test/e2e/viewer
+RUN npm --prefix /src/test/e2e/viewer/ui run build && \
+    rm -rf /src/test/e2e/viewer/ui/node_modules
+
 # Copy the source code into the container
 COPY . /src
 

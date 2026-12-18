@@ -1,4 +1,8 @@
 ---
+# Task names below are load-bearing beyond this role: the e2e topology viewer
+# maps them to node states (test/e2e/viewer/server/rules.mjs), and the viewer
+# selftest (test/e2e/viewer/server/selftest.mjs, run by `make check`) fails
+# when a rule stops matching. Renaming a task here requires updating both.
 - name: Disconnect the selected appliance paths and verify failover
   block:
     - name: Take the appliance uplink down for the full outage

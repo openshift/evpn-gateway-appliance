@@ -9,3 +9,6 @@ ansible/**/*.retry
 ansible/.wg-keys/
 ansible/inventory/hosts.yml
 ci/markdownlint/node_modules/
+test/e2e/viewer/server/node_modules/
+test/e2e/viewer/ui/node_modules/
+test/e2e/viewer/ui/dist/

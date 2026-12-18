@@ -137,6 +137,7 @@ test/
     scenarios/            *.env definitions: topology, inventory, ordered playbooks
     kind/                 kind scenario assets: cluster config, setup-cluster.sh, manifests
     ee/                   execution-environment definition + build.sh (make ee-image)
+    viewer/               live topology viewer for the lane's ansible.log / ARA (dev tool; see its README)
 
 ansible/
   extensions/molecule/    molecule scenarios (collection-mode; run by the molecule lane)

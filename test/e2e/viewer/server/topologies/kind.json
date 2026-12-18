@@ -1,0 +1,55 @@
+{
+  "id": "kind",
+  "clab": "kind.clab.yml",
+  "name": "Kind lane (real workload cluster)",
+  "description": "Kind-based workload lane: the appliance and relay reach a real kind cluster (ovn-kubernetes + frr-k8s) through the kind bridge and TGW, so production peer discovery runs for real. Clab nodes come from the topology file; the speakers are the frr-k8s pods the kind setup creates.",
+  "family": "default",
+  "groupsList": [
+    { "id": "onprem", "label": "On-prem" },
+    { "id": "fabric", "label": "Transport fabric" },
+    { "id": "cloud", "label": "Cloud (kind cluster)" }
+  ],
+  "groups": {
+    "appliance": "onprem",
+    "relay": "fabric",
+    "tgw": "fabric",
+    "ega-kind-br": "cloud"
+  },
+  "roles": {
+    "appliance": "vtep",
+    "relay": "relay",
+    "tgw": "transport",
+    "ega-kind-br": "bridge"
+  },
+  "coordinates": {
+    "appliance": { "x": 140, "y": 280 },
+    "relay": { "x": 400, "y": 190 },
+    "tgw": { "x": 400, "y": 380 },
+    "ega-kind-br": { "x": 680, "y": 280 }
+  },
+  "virtualNodes": {
+    "speaker-1": {
+      "label": "speaker-1",
+      "role": "speaker",
+      "group": "cloud",
+      "x": 900, "y": 190,
+      "detail": "frr-k8s daemon pod on a kind node: advertises the workload VTEP into EVPN. Created by the kind cluster setup, not by containerlab.",
+      "virtual": true
+    },
+    "speaker-2": {
+      "label": "speaker-2",
+      "role": "speaker",
+      "group": "cloud",
+      "x": 900, "y": 380,
+      "detail": "frr-k8s daemon pod on a kind node: advertises the workload VTEP into EVPN. Created by the kind cluster setup, not by containerlab.",
+      "virtual": true
+    }
+  },
+  "virtualLinks": [
+    { "source": "appliance", "target": "relay", "kind": "session", "label": "EVPN", "note": "EVPN/BGP session over the routed underlay." },
+    { "source": "relay", "target": "speaker-1", "kind": "session", "label": "BGP", "note": "BGP peering with a workload speaker through the kind bridge." },
+    { "source": "relay", "target": "speaker-2", "kind": "session", "label": "BGP", "note": "BGP peering with a workload speaker through the kind bridge." },
+    { "source": "ega-kind-br", "target": "speaker-1", "kind": "physical", "note": "Pod networking on the kind bridge (not a clab link)." },
+    { "source": "ega-kind-br", "target": "speaker-2", "kind": "physical", "note": "Pod networking on the kind bridge (not a clab link)." }
+  ]
+}

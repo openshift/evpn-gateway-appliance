@@ -1,0 +1,33 @@
+{
+  "id": "emulated",
+  "clab": "emulated.clab.yml",
+  "name": "Emulated lane (single appliance)",
+  "description": "Emulated fabric lane: one appliance, one relay, the transport gateway and a workload node. Nodes and links come from the clab file; this sidecar only adds layout, roles and the emulated EVPN session (the appliance's data-plane path to the relay is routed, not a clab link).",
+  "family": "default",
+  "groupsList": [
+    { "id": "onprem", "label": "On-prem" },
+    { "id": "fabric", "label": "Transport fabric" },
+    { "id": "cloud", "label": "Cloud workload" }
+  ],
+  "groups": {
+    "appliance": "onprem",
+    "tgw": "fabric",
+    "relay": "fabric",
+    "workload": "cloud"
+  },
+  "roles": {
+    "appliance": "vtep",
+    "relay": "relay",
+    "tgw": "transport",
+    "workload": "workload"
+  },
+  "coordinates": {
+    "appliance": { "x": 160, "y": 280 },
+    "tgw": { "x": 420, "y": 280 },
+    "relay": { "x": 660, "y": 190 },
+    "workload": { "x": 880, "y": 370 }
+  },
+  "virtualLinks": [
+    { "source": "appliance", "target": "relay", "kind": "session", "label": "EVPN", "note": "EVPN/BGP session over the emulated routed underlay (not a clab link)." }
+  ]
+}
