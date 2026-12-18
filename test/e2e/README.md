@@ -112,6 +112,46 @@ WireGuard baseline with a real workload.
 sudo EGA_SCENARIOS=multihoming test/e2e/run.sh
 ```
 
+## Optional broadcast and multicast regression
+
+Build the EE with both collections, then deploy the existing `multihoming`
+scenario on a rootful runner. Use a fresh work directory and set
+`EGA_NODE_IMAGE` to the appliance image under test if it differs from the
+default. The playbook asserts its own requirements, so a lab whose
+`cloud_workload` group has no standalone VTEP — the kind-based multihoming
+scenario populates that group only during its deploy run — fails the
+preflight instead of silently testing nothing.
+
+```bash
+node_image="${EGA_NODE_IMAGE:-localhost/evpn-appliance-rhel10:nested-ci}"
+sudo env EGA_E2E_SRC="$PWD" EGA_WORK_DIR=/var/tmp/ega-flood \
+    EGA_NODE_IMAGE="$node_image" \
+    EGA_SCENARIOS=multihoming EGA_STAGE=deploy test/e2e/run.sh
+
+work=/var/tmp/ega-flood/multihoming
+sudo podman run --rm --net=host --user 0 -v "$work:$work:Z" \
+    -e ANSIBLE_HOST_KEY_CHECKING=False localhost/evpn-gateway-appliance-ee:local \
+    ansible-playbook -i "$work/lab/inventory/hosts.yml" \
+    network.evpn_gateway_test.multihoming_flood -u root --private-key "$work/lab/ssh/id_ega"
+
+sudo env EGA_E2E_SRC="$PWD" EGA_WORK_DIR=/var/tmp/ega-flood \
+    EGA_NODE_IMAGE="$node_image" \
+    EGA_SCENARIOS=multihoming EGA_STAGE=destroy test/e2e/run.sh
+```
+
+On each configured stretch, the playbook sends a marked broadcast and
+multicast frame from the workload and requires exactly one copy of each at the
+edge. It then sends each frame from the edge, requires delivery at the workload,
+and checks both edge LACP members for reflected copies. It reports individual
+counts before failing the play if they differ from expectations. This is a
+manual test because stock FRR can deliver duplicates and reflect flooded frames.
+To compare stock FRR with the upstream draft, use a TCX-capable runner and
+an appliance image with FRR built with `--enable-splithorizon` and libbpf.
+Set that image on `appliance-a` and `appliance-b` in a local copy of
+[`multihoming.clab.yml`](topology/multihoming.clab.yml). Keep the relay and
+workload on the stock image so both runs use the same remote VTEP.
+Unknown-unicast flooding has separate kernel and FRR requirements.
+
 ## Layout
 
 ```text
