@@ -34,13 +34,25 @@ export CONTAINERLAB_RUNTIME="podman"
 # Run a collection playbook from the execution environment, the same artifact AAP runs.
 # Launch it as a sibling on the host runtime through the mounted socket. run.sh mounts
 # the work dir at the same path here and on the host so the EE can bind the staged files.
+# With EGA_ARA_API set, results stream live to an ARA API server (see test/e2e/viewer).
 ee_playbook() {
 	local pb="$1"
 	echo ">> ansible-playbook ${pb} (via execution environment: $EGA_EE_IMAGE)"
+	local -a ara_env=()
+	if [ -n "${EGA_ARA_API:-}" ]; then
+		echo ">> recording results to ARA: ${EGA_ARA_API}"
+		ara_env=(
+			-e ANSIBLE_CALLBACK_PLUGINS=/usr/local/share/ara-callback-plugins
+			-e ANSIBLE_CALLBACKS_ENABLED=ara_default
+			-e ARA_API_CLIENT=http
+			-e "ARA_API_SERVER=${EGA_ARA_API}"
+		)
+	fi
 	podman-remote --url "unix://${EGA_RUNTIME_SOCK}" run --rm --net=host --user 0 \
 		-v "${EGA_WORK_DIR}:${EGA_WORK_DIR}:Z" \
 		-e ANSIBLE_HOST_KEY_CHECKING=False \
 		-e "KUBECONFIG=${EGA_WORK_DIR}/kubeconfig" \
+		"${ara_env[@]}" \
 		-w "${lab_dir}" \
 		"$EGA_EE_IMAGE" \
 		ansible-playbook -i "${lab_dir}/inventory/hosts.yml" \
@@ -175,6 +187,31 @@ run_scenario() (
 		fi
 		ee_playbook "$playbook"
 	done
+
+	# Standalone topology-viewer export, into the artifacts dir. The file name is
+	# load-bearing: OpenShift Prow's Spyglass `html` lens renders artifacts matching
+	# .*-summary.*\.html inline on the job page (see the lens regex list in
+	# openshift/release core-services/prow/02_config/_config.yaml), and this rides that
+	# existing pattern (the "path A" exposure; renaming needs a matching openshift/release
+	# change). Best-effort only: a failed export must never fail the lane.
+	viewer_export() {
+		local log="${lab_dir}/ansible.log"
+		local out="${EGA_ARTIFACT_DIR}/e2e-viewer-summary.html"
+		command -v node >/dev/null 2>&1 || { echo ">> viewer export skipped: no node" >&2; return 0; }
+		[ -s "$log" ] || { echo ">> viewer export skipped: empty ansible.log" >&2; return 0; }
+		# Ship the raw log alongside the export so the artifacts are self-sufficient
+		# (inspect, replay, re-export). Safe because this scenario's exit trap already
+		# fails the run if a test pre-shared key leaked into the log.
+		cp "$log" "${EGA_ARTIFACT_DIR}/ansible.log" || echo ">> viewer export: log copy failed (ignored)" >&2
+		# Point the viewer at the staged topology dir so the canvas matches the lab that ran.
+		EGA_VIEWER_CLAB_DIR="${lab_dir}" node "${self_dir}/viewer/server/export-cli.mjs" \
+			--export "$log" \
+			--topology "$(basename "${EGA_TOPOLOGY}" .clab.yml)" \
+			--out "$out" || echo ">> viewer export failed (ignored)" >&2
+		[ -s "$out" ] && echo ">> viewer export: ${out}"
+	}
+	viewer_export
+
 	echo ">> scenario ${scenario} complete"
 )
 

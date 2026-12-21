@@ -1,0 +1,13 @@
+{
+  "name": "ega-e2e-viewer-server",
+  "private": true,
+  "type": "module",
+  "description": "Backend for the EGA e2e topology viewer: parses e2e ansible logs (replay or live tail), maps tasks to graph actions, and proxies ARA.",
+  "scripts": {
+    "start": "node index.mjs"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "js-yaml": "^4.1.0"
+  }
+}

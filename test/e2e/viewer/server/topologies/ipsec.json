@@ -1,0 +1,40 @@
+{
+  "id": "ipsec",
+  "clab": "ipsec.clab.yml",
+  "name": "IPsec lane (multihoming pair over AWS VPN)",
+  "description": "IPsec transport variant: the appliance pair reaches the relay through Libreswan tunnels to the TGW acting as the AWS VPN endpoint, with the edge host's LACP bundle across both appliances. Nodes and links come from the clab file; this sidecar adds layout, roles and the logical tunnel sessions.",
+  "family": "default",
+  "groupsList": [
+    { "id": "onprem", "label": "On-prem (edge + appliances)" },
+    { "id": "fabric", "label": "AWS VPN transport (tgw + relay)" },
+    { "id": "cloud", "label": "Cloud workload" }
+  ],
+  "groups": {
+    "appliance-a": "onprem",
+    "appliance-b": "onprem",
+    "edge-host": "onprem",
+    "tgw": "fabric",
+    "relay": "fabric",
+    "workload": "cloud"
+  },
+  "roles": {
+    "appliance-a": "vtep",
+    "appliance-b": "vtep",
+    "edge-host": "edge",
+    "tgw": "transport",
+    "relay": "relay",
+    "workload": "workload"
+  },
+  "coordinates": {
+    "edge-host": { "x": 120, "y": 280 },
+    "appliance-a": { "x": 320, "y": 190 },
+    "appliance-b": { "x": 320, "y": 380 },
+    "tgw": { "x": 560, "y": 280 },
+    "relay": { "x": 780, "y": 190 },
+    "workload": { "x": 780, "y": 380 }
+  },
+  "virtualLinks": [
+    { "source": "appliance-a", "target": "tgw", "kind": "session", "label": "IPsec", "note": "Libreswan tunnel: the appliance's WireGuard-free transport to the AWS VPN endpoint (logical, not a clab link)." },
+    { "source": "appliance-b", "target": "tgw", "kind": "session", "label": "IPsec", "note": "Libreswan tunnel: the appliance's WireGuard-free transport to the AWS VPN endpoint (logical, not a clab link)." }
+  ]
+}

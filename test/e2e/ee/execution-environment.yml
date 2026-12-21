@@ -30,6 +30,13 @@ dependencies:
     package_pip: ansible-core==2.21.4
   ansible_runner:
     package_pip: ansible-runner
+  # ARA Records Ansible: callback plugin + API client, used by the optional
+  # e2e topology viewer (test/e2e/viewer). Recording is OFF unless the lane
+  # sets EGA_ARA_API; the package is inert otherwise. Pinned (not floating):
+  # the viewer's ARA adapter depends on this API's response shapes, so an
+  # incompatible release must be a deliberate bump, not a silent surprise.
+  python:
+    - ara==1.8.0
   galaxy:
     collections:
       # Path is relative to the build context; the tarball is staged there by
@@ -55,3 +62,8 @@ additional_build_steps:
     # and openssh-clients for the control-node `ssh` ansible uses to reach the nodes (the
     # ansible community EE base ships it; a bare OS does not).
     - RUN dnf -y install python3 python3-pip openssh-clients && dnf clean all
+  append_final:
+    # Stable path to the ARA callback plugin (pip installs it under a
+    # python-version-dependent site-packages dir). The e2e harness enables it
+    # with ANSIBLE_CALLBACK_PLUGINS pointing here when EGA_ARA_API is set.
+    - RUN ln -s "$(python3 -m ara.setup.callback_plugins)" /usr/local/share/ara-callback-plugins

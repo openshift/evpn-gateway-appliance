@@ -1,6 +1,11 @@
 __pycache__/
 *.pyc
 
+# e2e topology viewer (test/e2e/viewer): deps and build output
+test/e2e/viewer/ui/node_modules/
+test/e2e/viewer/ui/dist/
+test/e2e/viewer/server/node_modules/
+
 # Generated locally when running the ansible/ collection from a source
 # checkout; never commit real host IPs/keys (source-audit.md §0).
 ansible/inventory/hosts.yml

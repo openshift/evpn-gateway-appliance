@@ -207,6 +207,7 @@ EGA_WORK_DIR="/tmp/ega/work" \
 EGA_ENTRYPOINT="${EGA_ENTRYPOINT}" \
 EGA_SCENARIOS="${EGA_SCENARIOS:-}" \
 EGA_STAGE="${EGA_STAGE:-full}" \
+EGA_ARA_API="${EGA_ARA_API:-}" \
 bash test/e2e/run.sh
 EOF
 
@@ -227,14 +228,17 @@ banner "run lane (${EGA_ENTRYPOINT})"
 lane_rc=0; run_step lane.sh || lane_rc=$?
 
 # Collect artifacts even on failure (that is when they matter most). For a remote target, copy
-# the lane's artifact dir back into the local ARTIFACTS dir -- run.sh made it world-readable, so
-# the SSH user can tar it without sudo. For a local run the lane already wrote straight there.
+# the lane's artifact dir back into the podutils artifact dir -- run.sh made it world-readable, so
+# the SSH user can tar it without sudo. ARTIFACT_DIR is where the Prow sidecar uploads from; fall
+# back to ARTIFACTS (the step-registry convention) and finally the local scratch default. For a
+# local run the lane already wrote straight there.
 if [[ -n "${SSH_REMOTE:-}" ]]; then
-    banner "collect artifacts -> ${ARTIFACTS}"
-    mkdir -p "${ARTIFACTS}"
+    local_dest="${ARTIFACT_DIR:-${ARTIFACTS}}"
+    banner "collect artifacts -> ${local_dest}"
+    mkdir -p "${local_dest}"
     # shellcheck disable=SC2029 # client-side expansion is intended; the remote shell gets the final path
     if ssh "${ssh_opts[@]}" "${SSH_REMOTE}" "tar -C '${lane_artifacts}' -cf - . 2>/dev/null" \
-        | tar -C "${ARTIFACTS}" -xf - 2>/dev/null; then :; else
+        | tar -C "${local_dest}" -xf - 2>/dev/null; then :; else
         echo "run_remote: artifact copy-back failed or nothing to collect (continuing)" >&2
     fi
 fi
