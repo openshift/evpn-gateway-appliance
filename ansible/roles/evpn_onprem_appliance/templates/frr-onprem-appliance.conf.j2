@@ -90,10 +90,23 @@ router bgp {{ evpn_bgp_asn }}
 {% set vni = 10000 + s.vlan %}
   vni {{ vni }}
    rd {{ evpn_bgp_ip }}:{{ vni }}
+{#
+   FRR 10.5 import-list collapse (verified live on the frr image shipped
+   with the appliance): with the workload-ASN import AFTER the on-prem ASN
+   imports, the vni block's import list came up holding only the on-prem
+   entry and the workload import was silently dropped — every EVPN
+   type-2/3 from the workload side vanished (the workload-ASN RT is what
+   the frr-k8s routers export: the CUDNs leave routeTarget unset and FRR
+   auto-derives <router-ASN>:<VNI>). With the workload import FIRST the
+   full list survives — the e2e proofs assert both imports from live
+   vtysh output (importRts). The sorted on-prem ASN loop carries the
+   multi-ASN multihoming imports; those are covered by the multihoming
+   e2e lane.
+#}
+   route-target import {{ evpn_bgp_workload_asn }}:{{ vni }}
 {% for asn in groups['onprem'] | map('extract', hostvars, 'evpn_bgp_asn') | map('int') | unique | sort %}
    route-target import {{ asn }}:{{ vni }}
 {% endfor %}
-   route-target import {{ evpn_bgp_workload_asn }}:{{ vni }}
    route-target export {{ evpn_bgp_asn }}:{{ vni }}
    advertise-svi-ip
   exit-vni

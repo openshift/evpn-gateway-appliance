@@ -1,0 +1,76 @@
+# Multi-VLAN CUDN fixtures (CORENET-7513): the three primary L2 EVPN CUDNs,
+# their shared route advertisements and one workload DaemonSet per CUDN.
+# Kubernetes-only: the playbook runs this on localhost with the kind
+# kubeconfig, so the tasks need no delegation.
+#
+# Runs AFTER network.evpn_gateway.deploy, like the kind scenario's own
+# fixtures: the production deploy must succeed without the workload objects
+# (the role defaults skip the workload-dependent checks); the strict
+# network.evpn_gateway.health_check then asserts the state they produce.
+- name: "MultiVNI [k8s]: apply the multi-VLAN fixtures"
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ role_path }}/files/{{ item }}"
+  loop:
+    - multi-vni-10-namespaces.yml
+    - multi-vni-20-cudn.yml
+    - multi-vni-30-ra.yml
+    - multi-vni-40-daemonsets.yml
+
+- name: "MultiVNI [k8s]: each CUDN is NetworkCreated"
+  kubernetes.core.k8s_info:
+    api_version: k8s.ovn.org/v1
+    kind: ClusterUserDefinedNetwork
+    name: "{{ item }}"
+  register: _mvni_cudn
+  until: >-
+    _mvni_cudn.resources | length > 0
+    and (_mvni_cudn.resources[0].status.conditions | default([])
+      | selectattr('type', '==', 'NetworkCreated')
+      | map(attribute='status') | first | default('')) == 'True'
+  retries: 90
+  delay: 2
+  changed_when: false
+  loop:
+    - production
+    - staging
+    - management
+
+- name: "MultiVNI [k8s]: the route advertisements are Accepted"
+  kubernetes.core.k8s_info:
+    api_version: k8s.ovn.org/v1
+    kind: RouteAdvertisements
+    name: ega-multi-vni-ra
+  register: _mvni_ra
+  until: >-
+    _mvni_ra.resources | length > 0
+    and (_mvni_ra.resources[0].status.conditions | default([])
+      | selectattr('type', '==', 'Accepted')
+      | map(attribute='status') | first | default('')) == 'True'
+  retries: 90
+  delay: 2
+  changed_when: false
+
+# One Ready workload pod per kind node per CUDN before the proofs run: the
+# every-node coverage assertions downstream depend on it.
+- name: "MultiVNI [k8s]: each stretch's DaemonSet is Ready"
+  kubernetes.core.k8s_info:
+    kind: DaemonSet
+    namespace: "{{ mvni_fixtures_ns }}"
+    name: ega-test-workload
+  register: _mvni_ds
+  loop:
+    - production
+    - staging
+    - management
+  loop_control:
+    loop_var: mvni_fixtures_ns
+    label: "{{ mvni_fixtures_ns }}/ega-test-workload"
+  until: >-
+    _mvni_ds.resources | length > 0
+    and (_mvni_ds.resources[0].status.desiredNumberScheduled | default(0)) > 0
+    and (_mvni_ds.resources[0].status.numberReady | default(0))
+        == (_mvni_ds.resources[0].status.desiredNumberScheduled | default(0))
+  retries: 90
+  delay: 2
+  changed_when: false

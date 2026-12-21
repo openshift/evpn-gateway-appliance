@@ -1,0 +1,179 @@
+---
+# Day-2 stretch lifecycle (CORENET-7513): add VLAN 400 (database) as a NEW
+# EVPN CUDN (EVPN cannot be enabled on an existing CUDN), prove it reachable
+# for its own UDN and isolated from the original three, then delete it and
+# prove the withdrawal, and finally recreate it and prove the reachability
+# returns.
+#
+# The product side follows the documented day-2 workflow (docs/design.md):
+# extend the simulated on-prem side, expand the stretch list and re-run the
+# shipped deploy — which must succeed before the day-2 CUDN exists (the role
+# defaults skip the workload-dependent checks) — and only then apply the
+# day-2 CUDN fixtures and prove the state they produce.
+#
+# Facts do not survive EGA_PLAYBOOKS entries, but they do survive plays within
+# this invocation: the expanded four-stretch list is set on the appliance in the
+# first play and later plays (including the imported deploy) read it back
+# through hostvars.
+- name: Record the four-stretch day-2 list
+  hosts: onprem
+  gather_facts: false
+  tasks:
+    - name: The original three stretches plus the day-2 VLAN 400
+      ansible.builtin.set_fact:
+        mvni_day2_stretches:
+          - vlan: 100
+            name: production
+            subnet: 10.42.1.0/24
+            onprem_gateway: 10.42.1.1
+          - vlan: 200
+            name: staging
+            subnet: 10.42.2.0/24
+            onprem_gateway: 10.42.2.1
+          - vlan: 300
+            name: management
+            subnet: 10.42.3.0/24
+            onprem_gateway: 10.42.3.1
+          - vlan: 400
+            name: database
+            subnet: 10.42.4.0/24
+            onprem_gateway: 10.42.4.1
+
+- name: Extend the simulated on-prem side to the day-2 VLAN
+  hosts: onprem
+  become: true
+  gather_facts: false
+  vars:
+    mvni_day2_stretches: "{{ hostvars[groups['onprem'][0]].mvni_day2_stretches }}"
+  tasks:
+    - name: Simulate the day-2 VLAN's on-prem side
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_onprem_appliance_sim
+      vars:
+        evpn_stretches: "{{ mvni_day2_stretches }}"
+
+- name: Re-run the shipped deploy with the four-stretch list
+  ansible.builtin.import_playbook: network.evpn_gateway.deploy
+  vars:
+    evpn_stretches: "{{ hostvars[groups['onprem'][0]].mvni_day2_stretches }}"
+
+- name: Apply the day-2 VLAN 400 fixtures on the kind cluster
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Apply the day-2 CUDN and its workload DaemonSet
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_kind_workload
+        tasks_from: multi_vni_day2_apply
+
+- name: Prove the four-stretch state
+  hosts: onprem
+  gather_facts: false
+  vars:
+    mvni_day2_stretches: "{{ hostvars[groups['onprem'][0]].mvni_day2_stretches }}"
+  tasks:
+    - name: Gather the proof facts for the four stretches
+      vars:
+        evpn_stretches: "{{ mvni_day2_stretches }}"
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_tests
+        tasks_from: multi_vni_facts
+
+    - name: "Assert the per-VNI control plane over the four stretches"
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_tests
+        tasks_from: multi_vni_control_plane
+
+    - name: "Assert every simulated host reaches every pod of its own UDN"
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_tests
+        tasks_from: multi_vni_reaches
+
+    - name: Re-run the control plane expecting the traffic's MACs to be learned
+      vars:
+        mvni_expect_macs: true
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_tests
+        tasks_from: multi_vni_control_plane
+
+- name: Delete the day-2 CUDN from the kind cluster
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Remove the DaemonSet, its pods and the day-2 CUDN
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_kind_workload
+        tasks_from: multi_vni_day2_delete
+
+- name: Prove the withdrawal and the surviving stretches
+  hosts: onprem
+  gather_facts: false
+  vars:
+    mvni_day2_stretches: "{{ hostvars[groups['onprem'][0]].mvni_day2_stretches }}"
+  tasks:
+    - name: Prove the day-2 pods' type-2 routes withdrew everywhere
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_tests
+        tasks_from: multi_vni_withdrawal
+
+    - name: "The original three stretches still answer"
+      vars:
+        evpn_stretches: >-
+          {{ mvni_day2_stretches | rejectattr('name', 'equalto', 'database') | list }}
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_tests
+        tasks_from: multi_vni_facts
+
+    - name: Scope the reachability assertion to the original three
+      ansible.builtin.set_fact:
+        mvni_stretches: >-
+          {{ mvni_day2_stretches | rejectattr('name', 'equalto', 'database') | list }}
+
+    - name: And each reaches every pod of its own UDN
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_tests
+        tasks_from: multi_vni_reaches
+
+- name: Recreate the day-2 CUDN on the kind cluster
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Re-apply the day-2 fixtures
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_kind_workload
+        tasks_from: multi_vni_day2_apply
+
+- name: Prove the recreated four-stretch state
+  hosts: onprem
+  gather_facts: false
+  vars:
+    mvni_day2_stretches: "{{ hostvars[groups['onprem'][0]].mvni_day2_stretches }}"
+  tasks:
+    - name: Gather the proof facts for the recreated state
+      vars:
+        evpn_stretches: "{{ mvni_day2_stretches }}"
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_tests
+        tasks_from: multi_vni_facts
+
+    - name: Assert the per-VNI control plane over the four stretches
+      vars:
+        evpn_stretches: "{{ mvni_day2_stretches }}"
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_tests
+        tasks_from: multi_vni_control_plane
+
+    - name: Assert every simulated host reaches every pod of its own UDN
+      vars:
+        evpn_stretches: "{{ mvni_day2_stretches }}"
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_tests
+        tasks_from: multi_vni_reaches
+
+    - name: Re-run the control plane expecting the traffic's MACs to be learned
+      vars:
+        evpn_stretches: "{{ mvni_day2_stretches }}"
+        mvni_expect_macs: true
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_tests
+        tasks_from: multi_vni_control_plane
