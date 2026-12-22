@@ -151,7 +151,7 @@ CI glue. Do not maintain a second inventory here. Later custom work has these bo
 | Work | Reuse first | Residual work justified by the requirement |
 | --- | --- | --- |
 | Collection artifacts/publication | Native Ansible build, install, verify and approved publisher; native `manifest` inclusions | Required-content assertions, tested-content identity and customer readback; [artifact contract](#collection-and-ee-artifacts) |
-| Role, health and topology tests | Native role argument/preflight validation and reviewed product health assertions; the containerlab EE lane (CORENET-7508) for health/topology, with pytest/testinfra assertions still to add | Appliance scenarios and expected-case assertions; [test placement](#test-placement) |
+| Role, health and topology tests | Native role argument/preflight validation and reviewed product health assertions; the containerlab EE lane (CORENET-7508) for health/topology, with the further assertions listed in the [end-to-end CI plan](e2e-ci-plan.md) still to add | Appliance scenarios and expected-case assertions; [test placement](#test-placement) |
 | Candidate/results/policy | Native jq, maintained Konflux formatter and effective Conforma policy | Exact candidate set, nonzero required cases and trusted subject/test revision; [candidate contract](pipeline-spec.md#candidate-snapshot) and [result contract](#test-placement) |
 | AWS lifecycle/leases | Selected backend provisioning, cleanup and durable run records; Boskos only for shared Prow labs | Uncovered appliance assertions and owned-resource cleanup after partial creation/cancellation; [AWS contract](bib-configuration-spec.md#disk-validation-and-aws-lifecycle) |
 | Publication evidence/retention | Release status, managed pipeline results and existing archive services | Binding/retrieval and channel readback that those services do not supply; [evidence](#evidence-visibility) and [readback](pipeline-spec.md#customer-readback) |
@@ -275,16 +275,17 @@ qualification remains separate.
 CORENET-7508 adopted the containerlab approach: an emulated three-AS fabric (on-prem
 appliance, relay, emulated workload, plus a TGW transit node) built from the appliance image
 and configured by the collection's own `deploy.yml` run in a test EE, validated by its health
-check — not kind, which with real OVN-K belongs to the later OCP interop lanes. The lane runs
+check; the [end-to-end CI plan](e2e-ci-plan.md#3-ci-without-aws) names its scenarios. The lane runs
 behind runner-agnostic entry points (toolchain pinned in `Dockerfile.ci`, test EE built by
 `make ee-image`) so CI only sets env and collects artifacts: `test/e2e/run.sh` is the inner
 lane, and `test/e2e/run_remote.sh` is the shared VM-model core (exports the base images, ships
 them over SSH, builds on the target, then runs the lane). `run_remote.sh` selects the lane via
 `EGA_ENTRYPOINT`; the named wrappers `run_e2e.sh` / `run_molecule.sh` set it. The openshift/release
-Prow job that calls `run_remote.sh` for the e2e lane is wired in; the parallel `molecule` job
-(calling `run_molecule.sh`) is the remaining cross-repo TODO.
+Prow jobs that call `run_remote.sh` are wired in: `e2e`
+([release#87688](https://github.com/openshift/release/pull/87688)) and `molecule`
+([release#88739](https://github.com/openshift/release/pull/88739)).
 
-Those runners also expose KVM: RHEL System Roles tests its networking role in
+GitHub-hosted runners also expose KVM: RHEL System Roles tests its networking role in
 CentOS Stream 9/10 VMs and bootc containers across an ansible-core matrix
 ([workflow](https://github.com/linux-system-roles/network/blob/9a4537d21b/.github/workflows/qemu-kvm-integration-tests.yml)).
 The `openshift` org enables Actions only when the repository owner requests it
