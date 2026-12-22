@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Transport preflight and ping-baseline cases against canned inputs: run.py plays play.yml, deploy.yml,
-provision-aws.yml or baseline.yml per case. The `ping` symlink it creates runs this file as a fake iputils ping that
+provision_aws.yml or baseline.yml per case. The `ping` symlink it creates runs this file as a fake iputils ping that
 prints the case's canned output, and the `aws` symlink as an AWS CLI that must not be reached. A fake
 kubernetes.core.k8s_info serves the case's cluster objects (FAKE_K8S), or fails as if no cluster were reachable.
 """
@@ -22,7 +22,12 @@ FULL = "20 packets transmitted, 20 received, 0% packet loss, time 3805ms"
 FAKE_K8S_INFO = """#!/usr/bin/python
 import json, os
 from ansible.module_utils.basic import AnsibleModule
-m = AnsibleModule(argument_spec=dict(api_version=dict(), kind=dict(), name=dict()), supports_check_mode=True)
+m = AnsibleModule(
+    argument_spec=dict(api_version=dict(), kind=dict(), name=dict(), namespace=dict(),
+                       field_selectors=dict(type="list", elements="str"),
+                       label_selectors=dict(type="list", elements="str")),
+    supports_check_mode=True,
+)
 if not os.environ.get("FAKE_K8S"):
     m.fail_json(msg="fake k8s_info: no cluster")
 m.exit_json(changed=False, resources=json.loads(os.environ["FAKE_K8S"]).get(m.params["kind"], []))
@@ -94,7 +99,8 @@ CASES = [
     ("baseline, no output", "baseline.yml", vars_(ping_out=""), "No reply"),
     ("baseline without RTT", "baseline.yml", vars_(ping_out=FULL), None),
     # With no peers discovered or listed, a baseline of nothing must not pass.
-    ("baseline without workload VTEPs", "baseline.yml", vars_(ping_out=OK, no_workload=True), "No cloud_workload peers"),
+    ("baseline without workload VTEPs", "baseline.yml", vars_(ping_out=OK, no_workload=True),
+     "No running frr-k8s pods", json.dumps({"Pod": []})),
     ("baseline kept for every appliance", "baseline.yml", vars_(ping_out=PART, appliances=["appliance", "appliance2"]),
      'stats:"appliance": {|"appliance2": {'),
 ]
@@ -162,27 +168,28 @@ def main():
                         or bool(re.search(r"changed=[1-9]", out))
                         or not out.rsplit("\nPLAY [", 1)[-1].startswith("Check the transport before deployment]"),
                         "budget of, changed=0, with preflight as the last play", rc, out))
-        # provision-aws.yml runs the preflight before any AWS call: the `aws` symlink records any call it gets.
+        # provision_aws.yml runs the preflight before any AWS call: the `aws` symlink records any call it gets.
         os.symlink(os.path.abspath(__file__), os.path.join(tmp, "aws"))
         for name, extra, want in (
                 ("provisioning without the acknowledgment", vars_(evpn_transport_type="wireguard"), "crosses the internet"),
                 ("provisioning with an undeclared MTU", vars_(evpn_transport_type="wireguard", evpn_preflight_workload_mtu=0,
                                                           **ACK), "Set evpn_preflight_workload_mtu")):
-            rc, out = play(tmp, os.path.join(ANSIBLE, "playbooks", "provision-aws.yml"), extra)
+            rc, out = play(tmp, os.path.join(ANSIBLE, "playbooks", "provision_aws.yml"), extra)
             called = os.path.exists(os.path.join(tmp, "aws.calls"))
             results.append((name, bad(rc, out, want) or called, want + ", with no AWS call", rc, out))
-        # The shipped inventory and the role defaults leave both settings undeclared: no inventory hosts, so
-        # provisioning runs on the implicit localhost.
-        for inv in ("empty", "shipped"):
-            os.mkdir(os.path.join(tmp, inv))
-            with open(os.path.join(tmp, inv, "hosts.yml"), "w") as f:
-                f.write("all: {}\n")
-        os.symlink(os.path.join(ANSIBLE, "inventory", "group_vars"), os.path.join(tmp, "shipped", "group_vars"))
+        # The role defaults and documentation example rely on MTU discovery; no fake cluster is available.
+        # Override the example's acknowledgment to exercise its failure path before any AWS call.
+        os.mkdir(os.path.join(tmp, "empty"))
+        with open(os.path.join(tmp, "empty", "hosts.yml"), "w") as f:
+            f.write("all: {}\n")
+        os.mkdir(os.path.join(tmp, "shipped"))
+        os.symlink(os.path.join(ANSIBLE, "inventory", "example.yml"), os.path.join(tmp, "shipped", "hosts.yml"))
         for name, inv, extra, want in (
                 ("role default MTU is undeclared", "empty", vars_(evpn_transport_type="wireguard", **ACK), "Set evpn_preflight_workload_mtu"),
-                ("shipped inventory lacks the acknowledgment", "shipped", "{}", "crosses the internet"),
+                ("example inventory with acknowledgment disabled", "shipped",
+                 vars_(evpn_preflight_accept_internet_mode_limits=False), "crosses the internet"),
                 ("shipped inventory MTU is undeclared", "shipped", vars_(**ACK), "Set evpn_preflight_workload_mtu")):
-            rc, out = play(tmp, os.path.join(ANSIBLE, "playbooks", "provision-aws.yml"), extra,
+            rc, out = play(tmp, os.path.join(ANSIBLE, "playbooks", "provision_aws.yml"), extra,
                            inventory=os.path.join(tmp, inv, "hosts.yml"))
             called = os.path.exists(os.path.join(tmp, "aws.calls"))
             results.append((name, bad(rc, out, want) or called, want + ", with no AWS call", rc, out))
