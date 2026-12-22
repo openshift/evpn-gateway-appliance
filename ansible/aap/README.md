@@ -7,6 +7,13 @@ operations. Continue with [EVPN Gateway operations](OPERATIONS.md) after setup.
 Run workstation commands from the repository root unless using the installed-
 Collection paths below. UI paths refer to AAP 2.7.
 
+Use the current [Collection inventory schema](https://github.com/openshift/evpn-gateway-appliance/blob/main/plans/context/evpn-aws/ansible-inventory-schema.md)
+when running from a source checkout: gateway groups are `onprem` and `cloud_infra`,
+with shared `evpn_stretches` and host-specific `evpn_*` BGP/WireGuard inputs.
+When updating older AAP objects, migrate the inventory first, cancel pending
+approval requests, and reapply configuration to update the surveys. Removed
+legacy input names are not supported.
+
 ## Prerequisites
 
 - An existing AAP 2.7 installation, its HTTPS Platform Gateway URL, a trusted CA
@@ -22,13 +29,13 @@ Collection paths below. UI paths refer to AAP 2.7.
   synchronized at the expected full commit SHA, with branch overrides and
   launch-time Project updates disabled, containing the thin scope/survey adapters
   under `ansible/aap/playbooks/` (`deploy.yml`, `health-check.yml`,
-  `validate-targets.yml`), and Collection playbooks `deploy.yml`, `validate_inputs.yml` and
+  `validate-targets.yml`), and Collection playbooks `deploy.yml`, `validate_inventory.yml` and
   `health_check.yml` under `ansible/playbooks/`. Project-root paths are used,
   not Collection FQCNs.
 - An inventory selected through one of the modes below. For actual gateway
-  operations, it contains provisioned `cloud_infra` and `onprem_appliances` hosts,
-  optional declared `cloud_workload` peers with `private_ip` values, and the nested `stretches`,
-  `bgp`, `tunnel` and host variables. Verify gateway SSH access and the
+  operations, it contains provisioned `cloud_infra` and `onprem` hosts,
+  optional declared `cloud_workload` peers with `evpn_bgp_ip` values, and the nested `evpn_stretches`,
+  shared `evpn_*` settings and host variables. Verify gateway SSH access and the
   required privilege escalation before launching an operation.
 - Existing deploy-operator, health-only, approver and administrator teams. Supply
   uniquely resolvable names or numeric Gateway team IDs. Configure native
@@ -301,7 +308,7 @@ and secret values in credentials, separate from these resource references.
 
 Users provide their own host names and data in `hosts.yml`, `group_vars/` and
 `host_vars/`. Keep the Collection's required group names (`cloud_infra`,
-`onprem_appliances` and `cloud_workload`) intact.
+`onprem` and `cloud_workload`) intact.
 
 References to **existing** organization, Project, EE, Container Group, credentials
 and teams remain environment-specific inputs. Existing/SCM inventory mode also
@@ -346,10 +353,10 @@ inventory. AAP-owned modes have no synchronization sources; `scm` uses only its
 configured source and keeps Git authoritative. The Inventory Writer is a separate
 credential, not another inventory.
 
-Declare `cloud_workload` peers with nonempty `private_ip` values, or leave that
+Declare `cloud_workload` peers with nonempty `evpn_bgp_ip` values, or leave that
 group empty for Collection discovery. For discovery, configure
-`frr_kubernetes_namespace` (default `openshift-frr-k8s`) and
-`frr_kubernetes_label` (default `app=frr-k8s`) in inventory; all relay hosts must
+`evpn_bgp_workload_namespace` (default `openshift-frr-k8s`) and
+`evpn_bgp_workload_label` (default `app=frr-k8s`) in inventory; all relay hosts must
 agree. Governed jobs bind the sorted node names/addresses, namespace and selectors
 to approval, then query again before mutation. Missing
 access, empty results or changed peers/source stop the request and require fresh
@@ -362,7 +369,7 @@ modes, review the saved AAP inventory. Add-Stretch must also match the already
 configured relay neighbors; apply topology changes through governed Deploy first.
 Standalone read-only Health-Check discovery does not authorize BGP configuration.
 
-Deploy surveys request stretches, ASNs, transport and tunnel addressing/port.
+Deploy surveys request evpn_stretches, ASNs, transport and tunnel addressing/port.
 
 **Local-file import.**
 
@@ -388,13 +395,13 @@ all:
     cloud_infra:
       hosts:
         infra-router: {}
-    onprem_appliances:
+    onprem:
       hosts:
         appliance-a: {}
     cloud_workload:
       hosts:
         workload-vtep:
-          private_ip: <WORKLOAD_VTEP_IP>
+          evpn_bgp_ip: <WORKLOAD_VTEP_IP>
 ```
 
 Example `host_vars/infra-router.yml`:
@@ -402,7 +409,10 @@ Example `host_vars/infra-router.yml`:
 ```yaml
 ---
 ansible_host: <RELAY_SSH_ADDRESS>
-private_ip: <RELAY_PRIVATE_IP>
+evpn_bgp_ip: <RELAY_BGP_IP>
+evpn_bgp_asn: <RELAY_ASN>
+evpn_wireguard_tunnel_ip: <RELAY_TUNNEL_IPV4_WITH_PREFIX>
+evpn_wireguard_endpoint_ip: <RELAY_OUTER_IPV4>
 ansible_user: <RELAY_SSH_USER>
 ```
 
@@ -412,13 +422,18 @@ Example `host_vars/appliance-a.yml`:
 ---
 ansible_host: <APPLIANCE_SSH_ADDRESS>
 ansible_user: <APPLIANCE_SSH_USER>
-trunk_interface: <TRUNK_INTERFACE>
-infra_relay_host: infra-router
+evpn_trunk_interface: <TRUNK_INTERFACE>
+evpn_bgp_ip: <APPLIANCE_BGP_IP>
+evpn_bgp_asn: <APPLIANCE_ASN>
+evpn_wireguard_tunnel_ip: <APPLIANCE_TUNNEL_IPV4_WITH_PREFIX>
 ```
 
 Start `group_vars/all.yml` from the Collection's
 [shared variable example](https://github.com/openshift/evpn-gateway-appliance/blob/main/ansible/inventory/group_vars/all.yml), and replace the
-example topology with the intended `tunnel`, `bgp` and complete `stretches` state.
+example topology with the intended `evpn_transport_type`, `evpn_bgp_workload_asn`,
+`evpn_wireguard_port` and complete `evpn_stretches` state. Use `onprem` and
+`cloud_infra` group defaults or host variables for each gateway's BGP ASN/address
+and WireGuard interface address/prefix.
 Also set `evpn_preflight_accept_internet_mode_limits: true`, which the WireGuard
 preflight requires, and set `evpn_preflight_workload_mtu` to your workload MTU
 (`0` reads it from the cluster).
@@ -456,7 +471,7 @@ The importer requires at least one host and a standard AAP inventory without
 inventory sources. It rejects a competing SCM/cloud source rather than overwrite
 its data. Reapplying the same inputs uses native resource reconciliation. Variables
 on imported records are replaced by their supplied definitions, except that an
-existing inventory-level `stretches` list is retained. This exception applies even
+existing inventory-level `evpn_stretches` list is retained. This exception applies even
 if the local list contains newer edits: local reimport is not a way to change
 stretch desired state after AAP owns it. A local file that omits an existing host or group
 membership is rejected before AAP is updated. Review the resulting AAP inventory before
@@ -486,14 +501,14 @@ environment:
    cancel pending requests before changing inventory or its local inputs.
 2. In AAP 2.7, open **Automation Execution > Infrastructure > Inventories** and
    select the inventory used by the workflow. Under **Details**, inspect its
-   **Variables** and copy only the complete nonsecret `stretches` list. Use the
+   **Variables** and copy only the complete nonsecret `evpn_stretches` list. Use the
    current inventory, not an older job's approved target.
-3. Replace `stretches` in your existing local `group_vars/all.yml` with that full
-   list. Preserve its other variables, including `bgp` and `tunnel`, and keep
+3. Replace `evpn_stretches` in your existing local `group_vars/all.yml` with that full
+   list. Preserve its other variables, including shared `evpn_*` settings, and keep
    management addresses in the existing `host_vars/` files. Do not introduce a
-   competing `stretches` list in host or child-group variables.
+   competing `evpn_stretches` list in host or child-group variables.
 4. Verify that every stretch and all of its fields match AAP: `vlan`, `name`,
-   `subnet`, `onprem_gateway` and `cloud_gateway`. For the example above, include
+   `subnet` and `onprem_gateway`. For the example above, include
    all three complete mappings, not just VLAN 300. This update copies desired
    state; it does not change gateways or AAP inventory.
 5. Check local inventory parsing and group membership from your administrator
@@ -659,7 +674,7 @@ ansible/aap/playbooks/health-check.yml
 ansible/aap/playbooks/validate-targets.yml
 ansible/playbooks/deploy.yml
 ansible/playbooks/health_check.yml
-ansible/playbooks/validate_inputs.yml
+ansible/playbooks/validate_inventory.yml
 ```
 
 These paths are relative to the AAP Project root, regardless of where the
@@ -790,7 +805,7 @@ Inspect the configured objects in the AAP UI before launching any gateway job:
 | Object | Verify |
 | --- | --- |
 | Automation Project | Synchronization succeeded at `aap_evpn_project_revision`; all required playbook paths are present, including `ansible/aap/playbooks/sync-inventory.yml` in SCM mode |
-| Inventory | Correct organization, host membership, management addresses and saved `stretches`, `bgp` and `tunnel`; required groups are nonempty and disjoint |
+| Inventory | Correct organization, host membership, management addresses and saved `evpn_stretches` and scoped `evpn_*` inputs; required groups are nonempty and disjoint |
 | Execution Environment | Correct registered image digest and the runtime checks above pass |
 | Deploy Job Template | Fixed Project/inventory/EE/credential/Container Group bindings, required survey, no direct webhook and no ordinary-operator Execute grant |
 | Add-Stretch Job Template / Workflow | Same fixed resource bindings; five required addition prompts, fixed additive mode, preflight -> approval -> execution and no direct webhook; no raw operator Execute grant |
@@ -804,7 +819,7 @@ Reapply setup with unchanged inputs while no managed jobs are active. Confirm
 that it updates the same objects rather than creating duplicates.
 
 Continue with the [operations guide](OPERATIONS.md) to deploy the fabric, run
-Health-Check and add stretches. Keep schedules and webhook delivery disabled until
+Health-Check and add evpn_stretches. Keep schedules and webhook delivery disabled until
 the environment is ready for operation.
 
 **Setup troubleshooting.**

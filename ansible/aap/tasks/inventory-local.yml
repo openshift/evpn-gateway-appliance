@@ -67,12 +67,12 @@
         that:
           - >-
             (_aap_evpn_inventory_data._meta.hostvars.values() | list |
-             map('dict2items') | flatten | selectattr('key', 'equalto', 'stretches') | list | length) == 0
+             map('dict2items') | flatten | selectattr('key', 'equalto', 'evpn_stretches') | list | length) == 0
           - >-
             (_aap_evpn_inventory_groups | rejectattr('key', 'equalto', 'all') |
              map(attribute='value.vars', default={}) | map('dict2items') | flatten |
-             selectattr('key', 'equalto', 'stretches') | list | length) == 0
-        fail_msg: Put the initial shared stretches in group_vars/all.yml, not host or child-group overrides.
+             selectattr('key', 'equalto', 'evpn_stretches') | list | length) == 0
+        fail_msg: Put the initial shared evpn_stretches in group_vars/all.yml, not host or child-group overrides.
 
     # Do not let a later SCM/cloud synchronization overwrite this local import.
     - name: Reject another inventory source as a competing writer
@@ -111,11 +111,11 @@
       ansible.controller.inventory:
         name: "{{ _aap_evpn_inventory_name }}"
         organization: "{{ aap_evpn_organization }}"
-        # After seeding, AAP owns stretches; reimporting an old local file must
+        # After seeding, AAP owns evpn_stretches; reimporting an old local file must
         # not discard additions successfully saved by the governed workflow.
         variables: >-
           {{ _aap_evpn_inventory_data.get('all', {}).get('vars', {}) |
-             combine({'stretches': _aap_evpn_existing_vars.stretches} if _aap_evpn_existing_vars.stretches is defined else {}) }}
+             combine({'evpn_stretches': _aap_evpn_existing_vars.evpn_stretches} if _aap_evpn_existing_vars.evpn_stretches is defined else {}) }}
         state: present
       register: _aap_evpn_local_inventory
       vars:

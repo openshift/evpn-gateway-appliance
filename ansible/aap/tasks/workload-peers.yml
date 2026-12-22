@@ -9,12 +9,12 @@
 - name: Require one reviewed discovery policy across relay hosts
   ansible.builtin.assert:
     that:
-      - hostvars[item].frr_kubernetes_namespace | default('openshift-frr-k8s') == _namespace
-      - hostvars[item].frr_kubernetes_label | default('app=frr-k8s') == _label
+      - hostvars[item].evpn_bgp_workload_namespace | default('openshift-frr-k8s') == _namespace
+      - hostvars[item].evpn_bgp_workload_label | default('app=frr-k8s') == _label
     fail_msg: Relay hosts must share the reviewed discovery namespace and label selector.
   vars:
-    _namespace: "{{ hostvars[groups['cloud_infra'] | sort | first].frr_kubernetes_namespace | default('openshift-frr-k8s') }}"
-    _label: "{{ hostvars[groups['cloud_infra'] | sort | first].frr_kubernetes_label | default('app=frr-k8s') }}"
+    _namespace: "{{ hostvars[groups['cloud_infra'] | sort | first].evpn_bgp_workload_namespace | default('openshift-frr-k8s') }}"
+    _label: "{{ hostvars[groups['cloud_infra'] | sort | first].evpn_bgp_workload_label | default('app=frr-k8s') }}"
   loop: "{{ groups['cloud_infra'] }}"
   when: _aap_evpn_peer_discovery
 
@@ -24,8 +24,9 @@
     tasks_from: discover_peers
   vars:
     evpn_peer_observation_only: true
-    frr_kubernetes_namespace: "{{ hostvars[groups['cloud_infra'] | sort | first].frr_kubernetes_namespace | default('openshift-frr-k8s') }}"
-    frr_kubernetes_label: "{{ hostvars[groups['cloud_infra'] | sort | first].frr_kubernetes_label | default('app=frr-k8s') }}"
+    evpn_bgp_workload_asn: "{{ hostvars[groups['cloud_infra'] | first].evpn_bgp_workload_asn }}"
+    evpn_bgp_workload_namespace: "{{ hostvars[groups['cloud_infra'] | sort | first].evpn_bgp_workload_namespace | default('openshift-frr-k8s') }}"
+    evpn_bgp_workload_label: "{{ hostvars[groups['cloud_infra'] | sort | first].evpn_bgp_workload_label | default('app=frr-k8s') }}"
   when: _aap_evpn_peer_discovery
 
 - name: Initialize the current peer snapshot independently of approved evidence
@@ -36,16 +37,17 @@
 - name: Validate explicitly declared workload addresses
   ansible.builtin.assert:
     that:
-      - hostvars[item].private_ip is defined
-      - hostvars[item].private_ip is string
-      - hostvars[item].private_ip | trim | length > 0
-    fail_msg: Every declared cloud_workload peer requires a nonempty private_ip in inventory.
+      - hostvars[item].evpn_bgp_ip is defined
+      - hostvars[item].evpn_bgp_ip is string
+      - hostvars[item].evpn_bgp_ip | trim | length > 0
+    fail_msg: Every declared cloud_workload peer requires a nonempty evpn_bgp_ip in inventory.
   loop: "{{ groups.get('cloud_workload', []) }}"
   when: not _aap_evpn_peer_discovery
 
 - name: Normalize explicitly declared peers
   ansible.builtin.set_fact:
-    _aap_evpn_current_workload_peers: "{{ _aap_evpn_current_workload_peers + [{'name': item, 'private_ip': hostvars[item].private_ip}] }}"
+    _aap_evpn_current_workload_peers: >-
+      {{ _aap_evpn_current_workload_peers + [{'name': item, 'evpn_bgp_ip': hostvars[item].evpn_bgp_ip}] }}
   loop: "{{ groups.get('cloud_workload', []) | sort }}"
   when: not _aap_evpn_peer_discovery
 

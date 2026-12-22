@@ -1,10 +1,4 @@
 ---
-- name: Require WireGuard for additive deployment
-  ansible.builtin.assert:
-    that: evpn_transport_type == 'wireguard'
-    fail_msg: Add-Stretch currently supports WireGuard only; aws_vpn and direct-connect are not supported in additive mode.
-  when: evpn_add_stretch | default(false) | bool
-
 # Input checks for the infra relay. meta/argument_specs.yml owns presence, types and allowed
 # choices; this file only adds the rules an argument spec cannot express: domain bounds,
 # cross-field consistency and the transport values the relay consumes: tunnel endpoints,

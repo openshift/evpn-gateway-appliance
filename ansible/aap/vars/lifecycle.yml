@@ -7,7 +7,7 @@ aap_evpn_deploy_survey:
   description: Complete target configuration; approval is required before governed deployment.
   spec:
     - question_name: Complete stretch list (JSON)
-      question_description: Supply every desired stretch with cloud_gateway; full deploy can remove omitted owned networking resources.
+      question_description: Supply every desired stretch; full deploy can remove omitted owned networking resources.
       variable: aap_evpn_survey_stretches
       type: textarea
       required: true
@@ -43,20 +43,14 @@ aap_evpn_deploy_survey:
       type: multiplechoice
       choices: wireguard
       required: true
-    - question_name: On-prem tunnel IPv4 address
+    - question_name: On-prem WireGuard IPv4 address/prefix
       variable: aap_evpn_survey_onprem_ip
       type: text
       required: true
-      min: 7
-      max: 15
-    - question_name: Relay tunnel IPv4 address
+      min: 9
+      max: 18
+    - question_name: Relay WireGuard IPv4 address/prefix
       variable: aap_evpn_survey_cloud_ip
-      type: text
-      required: true
-      min: 7
-      max: 15
-    - question_name: Tunnel network CIDR
-      variable: aap_evpn_survey_network_cidr
       type: text
       required: true
       min: 9
@@ -94,13 +88,6 @@ aap_evpn_add_stretch_survey:
       max: 18
     - question_name: On-prem gateway IPv4 address
       variable: aap_evpn_survey_stretch_gateway
-      type: text
-      required: true
-      min: 7
-      max: 15
-    - question_name: Cloud gateway IPv4 address
-      question_description: Gateway address for the new stretch; the canonical health role requires this field.
-      variable: aap_evpn_survey_stretch_cloud_gateway
       type: text
       required: true
       min: 7

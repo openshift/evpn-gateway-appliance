@@ -25,22 +25,21 @@ fabric inventory; partial host limits are disabled.
 
 | Prompt | Collection input | Validation boundary |
 | --- | --- | --- |
-| Complete stretch list (JSON textarea) | `stretches` | Nonempty array; existing Collection validates VLAN 2-4094, names, subnets, gateways and duplicates |
-| On-prem / relay / workload ASN | `bgp.onprem_asn`, `bgp.infra_asn`, `bgp.workload_asn` | Integer 1-4294967295; Collection requires three distinct ASNs |
-| Maximum prefixes | `bgp.max_prefix` | Integer 1-4294967295 |
-| Transport | `tunnel.type` | WireGuard only; other end-to-end transports are not qualified here |
-| Tunnel endpoints / network | `tunnel.onprem_ip`, `tunnel.cloud_ip`, `tunnel.network_cidr` | Collection validates IPv4 addresses, canonical network and membership |
-| WireGuard UDP port | `tunnel.port` | Integer 1-65535 |
+| Complete stretch list (JSON textarea) | `evpn_stretches` | Nonempty array; existing Collection validates VLAN 2-4094, names, subnets, gateways and duplicates |
+| On-prem / relay / workload ASN | Host-scoped `evpn_bgp_asn` for appliance/relay; shared `evpn_bgp_workload_asn` | Integer 1-4294967295; Collection requires three distinct ASNs |
+| Maximum prefixes | Effective `evpn_bgp_max_prefix` on both gateways (default 1000) | Integer 1-4294967295 |
+| Transport | `evpn_transport_type` | WireGuard only; other end-to-end transports are not qualified here |
+| WireGuard interface addresses | Per-host `evpn_wireguard_tunnel_ip`, such as `10.44.44.1/24` | Include the prefix; the relay outer endpoint comes from inventory `evpn_wireguard_endpoint_ip`, not SSH management |
+| WireGuard UDP port | `evpn_wireguard_port` | Integer 1-65535 |
 
-Every stretch requires `vlan`, `name`, `subnet`, `onprem_gateway` and
-`cloud_gateway`. The cloud gateway is required by canonical post-deployment
-health; missing, blank or non-string values are rejected before gateway changes.
+Every stretch requires `vlan`, `name`, `subnet` and `onprem_gateway`.
+The Collection validates these fields before gateway changes.
 The full stretch array can contain multiple entries. For example:
 
 ```json
 [
-  {"vlan": 100, "name": "example-a", "subnet": "198.51.100.0/25", "onprem_gateway": "198.51.100.1", "cloud_gateway": "198.51.100.2"},
-  {"vlan": 200, "name": "example-b", "subnet": "198.51.100.128/25", "onprem_gateway": "198.51.100.129", "cloud_gateway": "198.51.100.130"}
+  {"vlan": 100, "name": "example-a", "subnet": "198.51.100.0/25", "onprem_gateway": "198.51.100.1"},
+  {"vlan": 200, "name": "example-b", "subnet": "198.51.100.128/25", "onprem_gateway": "198.51.100.129"}
 ]
 ```
 
@@ -59,7 +58,7 @@ roles, and duplicate management addresses before contacting a managed host.
 The Collection validates product inputs before mutation and performs
 post-deployment health checks.
 
-Declare workload peers and each `private_ip` in `cloud_workload`, or leave the
+Declare workload peers and each `evpn_bgp_ip` in `cloud_workload`, or leave the
 group empty for Collection discovery. For discovery, provide the native Kubernetes
 connection and reviewed namespace/selector settings described in the
 [setup guide](README.md#prerequisites). Preflight records discovered node names,
@@ -69,7 +68,7 @@ inventory writes for discovered hosts. Add-Stretch rejects changes to existing
 relay workload neighbors; use governed Deploy for topology changes.
 
 Survey answers do not write back to inventory. Before deployment, the complete
-`stretches`, `bgp` and `tunnel` survey target must match saved
+`evpn_stretches` and scoped BGP/transport survey target must match saved
 inventory on every relay/appliance; stretch list ordering alone may differ. Use
 the full typed mappings shown above, including the fields prompted by the survey.
 A mismatch fails before product mutation. Follow the
@@ -105,7 +104,7 @@ In native/local-file mode, AAP inventory owns persistent stretch state. The surv
 constructs the complete target from that state plus the requested addition;
 you do not edit inventory or `user_inputs.yml` for each VLAN.
 
-Keep the shared `stretches` list at inventory level, without host/child-group
+Keep the shared `evpn_stretches` list at inventory level, without host/child-group
 overrides. See [inventory ownership and local-file alignment](README.md#provide-your-inventory)
 for how successful additions are retained and how to update your local copy.
 
@@ -118,20 +117,20 @@ Git. See [SCM additions](#add-stretch-survey-and-safe-operation).
 
 Use the configured SCM inventory/source and
 [its synchronization policy](README.md#provide-your-inventory). Shared
-`stretches` must remain at inventory level, normally in `group_vars/all.yml`.
+`evpn_stretches` must remain at inventory level, normally in `group_vars/all.yml`.
 
 1. Supply a reviewed existing-state baseline. Normally the last successful
    managed Deploy/Add-Stretch job supplies it through native artifacts. For an
    existing fabric without that evidence, put its complete existing stretch
    definitions in `aap_evpn_add_stretch_baseline` at inventory level in Git. Use the
-   same list-of-mappings schema as `stretches`; include every existing VLAN and
+   same list-of-mappings schema as `evpn_stretches`; include every existing VLAN and
    all its settings. This is a reviewed before-state, not a copy of the new
    target with a guessed VLAN removed. No full Deploy is required for enrollment.
 2. Commit and review the complete previous state plus the requested addition in
    inventory Git. Set the nonsecret inventory variable
    `aap_evpn_inventory_operation: add-stretch` in that change. This marker prevents the
    Deploy webhook from applying the same revision as a full deployment.
-3. Launch **EVPN Gateway - Add-Stretch Workflow** and answer the five addition
+3. Launch **EVPN Gateway - Add-Stretch Workflow** and answer the four addition
    questions. The workflow synchronizes the native inventory Project/source,
    starts a fresh preflight job against that inventory and compares the complete
    target with the existing-state baseline. Every baseline definition must be
@@ -156,10 +155,9 @@ aap_evpn_add_stretch_baseline:
     name: existing
     subnet: 10.42.1.0/24
     onprem_gateway: 10.42.1.1
-    cloud_gateway: 10.42.1.2
 ```
 
-Keep all three complete definitions in `stretches`. A survey request for VLAN
+Keep all three complete definitions in `evpn_stretches`. A survey request for VLAN
 300 validates both pending additions, 300 and 400. Approvers must review the
 `additions` and complete `target` in the new preflight artifacts. The Collection
 checks both additions before mutation and applies them through its existing
@@ -179,7 +177,6 @@ apply, with no automatic Git merge or rebase.
 | Stretch name | `application-300` | Unique name |
 | Stretch IPv4 subnet | `192.0.2.0/24` | Canonical, non-overlapping IPv4 network |
 | On-prem gateway IPv4 address | `192.0.2.1` | Usable address inside the subnet |
-| Cloud gateway IPv4 address | `192.0.2.2` | Distinct usable address, required by canonical health validation |
 
 ```text
 AAP inventory [100, 200] + survey VLAN 300
@@ -222,7 +219,7 @@ shared retry and recovery rules below.
 Open **Automation Execution > Templates > EVPN Gateway - Health-Check > Launch**
 as a member of the health-authorized team. No survey is required: the template
 uses its configured inventory, Machine credential and EE, and the complete saved
-`stretches`, `bgp` and `tunnel` configuration. Managed hosts must already be deployed.
+`evpn_stretches` and scoped BGP/transport configuration. Managed hosts must already be deployed.
 
 The job invokes the Collection's canonical read-only health playbook. It checks
 FRR availability, gateway BGP sessions and EVPN prefixes, and WireGuard status.
@@ -255,7 +252,7 @@ For a reviewed full deployment, inventory `group_vars/all.yml` contains:
 
 ```yaml
 aap_evpn_inventory_operation: deploy
-# Complete stretches, bgp and tunnel definitions are supplied here as usual.
+# Supply the complete evpn_stretches target and scoped evpn_* BGP/transport inputs.
 ```
 
 After a reviewed merge/push:

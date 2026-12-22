@@ -4,7 +4,7 @@
   ansible.builtin.add_host:
     name: workload-inputs
     groups: cloud_workload
-    private_ip: "{{ _case.workload_private_ip | default('192.0.2.30') }}"
+    evpn_bgp_ip: "{{ _case.workload_bgp_ip | default('192.0.2.30') }}"
   changed_when: false
 
 - name: "Reject {{ _case.description }} through {{ _entry_point }}"

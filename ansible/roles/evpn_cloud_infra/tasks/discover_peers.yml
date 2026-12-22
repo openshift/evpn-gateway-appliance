@@ -45,8 +45,7 @@
 - name: Normalize unique node observations without changing inventory
   ansible.builtin.set_fact:
     _evpn_cloud_infra_observed_workload_peers: >-
-      {{ (_evpn_cloud_infra_observed_workload_peers + [{'name': item.spec.nodeName, 'evpn_bgp_ip': item.status.hostIP,
-           'evpn_bgp_asn': evpn_bgp_workload_asn | int}]) |
+      {{ (_evpn_cloud_infra_observed_workload_peers + [{'name': item.spec.nodeName, 'evpn_bgp_ip': item.status.hostIP}]) |
          unique | sort(attribute='name') }}
   loop: "{{ _evpn_cloud_infra_frr_pods.resources }}"
   no_log: true

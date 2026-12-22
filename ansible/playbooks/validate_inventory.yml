@@ -3,7 +3,7 @@
 # Usage: ansible-playbook playbooks/validate_inventory.yml
 
 - name: Validate the additive transport inputs
-  hosts: cloud_infra:onprem_appliances
+  hosts: cloud_infra:onprem
   connection: local
   become: false
   gather_facts: false
@@ -12,7 +12,7 @@
     - name: Require WireGuard for Add-Stretch
       ansible.builtin.assert:
         that:
-          - tunnel.type | default('') == 'wireguard'
+          - evpn_transport_type | default('') == 'wireguard'
         fail_msg: Add-Stretch currently supports WireGuard only IPsec and direct-connect are not supported in additive mode.
       when: evpn_add_stretch | default(false) | bool
 

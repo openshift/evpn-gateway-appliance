@@ -18,8 +18,8 @@
       ansible.builtin.assert:
         that:
           - >-
-            (_evpn_cloud_infra_stretch_relay_bgp.stdout | regex_findall('(?m)^ neighbor (\S+) remote-as ' ~ (bgp.workload_asn | string) ~ '$') | sort) ==
-            (groups.get('cloud_workload', []) | map('extract', hostvars, 'private_ip') | unique | sort)
+            (_evpn_cloud_infra_stretch_relay_bgp.stdout | regex_findall('(?m)^ neighbor (\S+) remote-as ' ~ (evpn_bgp_workload_asn | string) ~ '$') | sort) ==
+            (groups.get('cloud_workload', []) | map('extract', hostvars, 'evpn_bgp_ip') | unique | sort)
         fail_msg: Add-Stretch cannot change relay workload neighbors; review and apply topology changes through governed Deploy first.
 
     - name: Read the current WireGuard peer and prefix ownership
@@ -37,7 +37,7 @@
           - _evpn_allowed | difference((_evpn_cloud_infra_stretch_peer.stdout | replace(',', ' ')).split()[1:] + _subnets) | length == 0
         fail_msg: The relay tunnel has missing or unexpected prefixes; Add-Stretch cannot remove or adopt unrelated routes.
       vars:
-        _evpn_allowed: "{{ [tunnel.onprem_ip ~ '/32'] + (stretches | map(attribute='subnet') | list) }}"
+        _evpn_allowed: "{{ [_evpn_cloud_infra_onprem_peers[0].ip ~ '/32'] + (evpn_stretches | map(attribute='subnet') | list) }}"
 
     - name: Read the saved WireGuard configuration before changes
       ansible.builtin.slurp:
@@ -86,7 +86,7 @@
         - name: Extend WireGuard AllowedIPs without regenerating keys or restarting the interface
           ansible.builtin.command:
             argv: [wg, set, wg0, peer, "{{ (_evpn_cloud_infra_stretch_peer.stdout | replace(',', ' ')).split()[0] }}", allowed-ips,
-                   "{{ ([tunnel.onprem_ip ~ '/32'] + (stretches | map(attribute='subnet') | list)) | join(',') }}"]
+                   "{{ ([_evpn_cloud_infra_onprem_peers[0].ip ~ '/32'] + (evpn_stretches | map(attribute='subnet') | list)) | join(',') }}"]
           when: _subnets | difference((_evpn_cloud_infra_stretch_peer.stdout | replace(',', ' ')).split()[1:]) | length > 0
           changed_when: true
           no_log: true
@@ -103,7 +103,7 @@
           ansible.builtin.lineinfile:
             path: /etc/wireguard/wg0.conf
             regexp: '^[ \t]*AllowedIPs[ \t]*='
-            line: "AllowedIPs = {{ ([tunnel.onprem_ip ~ '/32'] + (stretches | map(attribute='subnet') | list)) | join(', ') }}"
+            line: "AllowedIPs = {{ ([_evpn_cloud_infra_onprem_peers[0].ip ~ '/32'] + (evpn_stretches | map(attribute='subnet') | list)) | join(', ') }}"
             create: false
             mode: '0600'
           no_log: true

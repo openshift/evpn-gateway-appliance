@@ -190,13 +190,13 @@ def test_native_job_mode_rejects_inventory_control_flags(tmp_path, operation, pr
     inputs.write_text(json.dumps(job_vars))
     data = {'all': {'vars': {}, 'children': {
         'cloud_infra': {'hosts': {'relay': {}}},
-        'onprem_appliances': {'hosts': {'appliance': {}}},
+        'onprem': {'hosts': {'appliance': {}}},
     }}}
     if flag:
         if owner == 'all':
             data['all']['vars'][flag] = True
         else:
-            group = 'cloud_infra' if owner == 'relay' else 'onprem_appliances'
+            group = 'cloud_infra' if owner == 'relay' else 'onprem'
             data['all']['children'][group]['hosts'][owner][flag] = True
     inventory = tmp_path / 'hosts.yml'
     inventory.write_text(yaml.safe_dump(data))
@@ -362,11 +362,11 @@ class LookupModule(LookupBase):
             assert kwargs['query_params']['organization'] == 1
             scenario = os.environ['CAC_TEST_SCENARIO']
             if scenario == 'local-new': return []
-            variables = {'stretches': [{'vlan': 100, 'name': 'example'}, {'vlan': 300, 'name': 'workflow-added'}]} if scenario == 'local-owned' else {}
+            variables = {'evpn_stretches': [{'vlan': 100, 'name': 'example'}, {'vlan': 300, 'name': 'workflow-added'}]} if scenario == 'local-owned' else {}
             return [{'id': 5, 'variables': json.dumps(variables)}]
         if resource.endswith('/playbooks/'):
             return [['ansible/playbooks/deploy.yml', 'ansible/playbooks/health_check.yml',
-                     'ansible/playbooks/validate_inputs.yml',
+                     'ansible/playbooks/validate_inventory.yml',
                      'ansible/aap/playbooks/deploy.yml',
                      'ansible/aap/playbooks/health-check.yml',
                      'ansible/aap/playbooks/validate-targets.yml', 'ansible/aap/playbooks/sync-inventory.yml']]
@@ -524,23 +524,23 @@ class LookupModule(LookupBase):
             inventory_file.write_text('''orphan
 [fabric:children]
 cloud_infra
-onprem_appliances
+onprem
 [cloud_infra]
 infra-router ansible_host=192.0.2.10
 bare-host
-[onprem_appliances]
+[onprem]
 appliance-a ansible_host=192.0.2.20
 ''')
         else:
             inventory_file.write_text(yaml.safe_dump({'all': {'hosts': {'orphan': {}}, 'children': {
                 'fabric': {'children': {
                     'cloud_infra': {'hosts': {'infra-router': {'ansible_host': '192.0.2.10'}, 'bare-host': {}}},
-                    'onprem_appliances': {'hosts': {'appliance-a': {'ansible_host': '192.0.2.20'}}},
+                    'onprem': {'hosts': {'appliance-a': {'ansible_host': '192.0.2.20'}}},
                 }}}}}))
         group_vars = inventory_dir / 'group_vars'
         (group_vars / 'cloud_infra').mkdir(parents=True)
         (group_vars / 'all.yml').write_text(yaml.safe_dump({'shared_setting': 'all-level',
-            'bgp': {'infra_asn': 65100}, 'stretches': [{'vlan': 100, 'name': 'example'}]}))
+            'evpn_bgp_asn': 65100, 'evpn_stretches': [{'vlan': 100, 'name': 'example'}]}))
         (group_vars / 'fabric.yml').write_text('fabric_setting: parent\nansible_group_priority: 20\n')
         (group_vars / 'cloud_infra/10-base.yml').write_text('group_setting: base\n')
         (group_vars / 'cloud_infra/20-override.yml').write_text('group_setting: override\n')
@@ -548,7 +548,7 @@ appliance-a ansible_host=192.0.2.20
         host_vars = inventory_dir / 'host_vars'
         host_vars.mkdir()
         (host_vars / 'infra-router.yml').write_text(yaml.safe_dump({
-            'private_ip': '192.0.2.10', 'group_setting': 'host-override', 'literal': '{{ inventory_hostname }}'}))
+            'evpn_bgp_ip': '192.0.2.10', 'group_setting': 'host-override', 'literal': '{{ inventory_hostname }}'}))
         if scenario == 'local-malformed':
             inventory_file.write_text('all: [broken\n')
         if scenario == 'local-empty':
@@ -636,23 +636,23 @@ appliance-a ansible_host=192.0.2.20
         if scenario == 'local-owned':
             expected_stretches.append({'vlan': 300, 'name': 'workflow-added'})
         assert inventory_calls[0]['variables'] == {'shared_setting': 'all-level',
-            'bgp': {'infra_asn': 65100}, 'stretches': expected_stretches}
+            'evpn_bgp_asn': 65100, 'evpn_stretches': expected_stretches}
         hosts = {x['args']['name']: x['args'] for x in calls if x['module'] == 'ansible.controller.host'}
         assert set(hosts) == {'infra-router', 'bare-host', 'appliance-a', 'orphan'}
         assert hosts['bare-host']['variables'] == {}
         assert hosts['orphan']['variables'] == {'ungrouped_setting': 'orphan-only'}
         assert hosts['infra-router']['variables'] == {
-            'ansible_host': '192.0.2.10', 'private_ip': '192.0.2.10',
+            'ansible_host': '192.0.2.10', 'evpn_bgp_ip': '192.0.2.10',
             'group_setting': 'host-override', 'literal': '{{ inventory_hostname }}'}
         groups = [x['args'] for x in calls if x['module'] == 'ansible.controller.group']
         definitions = {x['name']: x for x in groups if 'variables' in x}
         links = {x['name']: x for x in groups if 'children' in x}
-        assert set(definitions) == {'fabric', 'cloud_infra', 'onprem_appliances'}
+        assert set(definitions) == {'fabric', 'cloud_infra', 'onprem'}
         assert definitions['fabric']['variables'] == {'fabric_setting': 'parent', 'ansible_group_priority': 20}
         assert definitions['cloud_infra']['variables'] == {'group_setting': 'override'}
         assert set(definitions['cloud_infra']['hosts']) == {'infra-router', 'bare-host'}
         assert all(x['preserve_existing_hosts'] for x in definitions.values())
-        assert set(links['fabric']['children']) == {'cloud_infra', 'onprem_appliances'}
+        assert set(links['fabric']['children']) == {'cloud_infra', 'onprem'}
         assert all(x['preserve_existing_children'] for x in links.values())
         assert all(x['state'] == 'present' for x in [*inventory_calls, *hosts.values(), *groups])
     else:
@@ -736,111 +736,78 @@ appliance-a ansible_host=192.0.2.20
     assert ('https://gateway.example.invalid/api/controller/v2/workflow_job_templates/' in result.stdout) is (not native and bool(config['aap_evpn_webhook_service']))
 
 
+def fabric_inputs(target_stretches):
+    return {'evpn_stretches': target_stretches, 'evpn_transport_type': 'wireguard',
+            'evpn_transport_mtu_mode': 'unsafe', 'evpn_wireguard_port': 51820,
+            'evpn_bgp_workload_asn': 65200, 'evpn_bgp_max_prefix': 1000}
+
+
+def gateway_inputs():
+    return {'appliance': {'ansible_connection': 'local', 'evpn_bgp_asn': 65044,
+                         'evpn_bgp_ip': '10.44.44.1', 'evpn_wireguard_tunnel_ip': '10.44.44.1/24'},
+            'relay': {'ansible_connection': 'local', 'ansible_host': '192.0.2.10',
+                      'evpn_bgp_asn': 65100, 'evpn_bgp_ip': '10.100.0.1',
+                      'evpn_wireguard_tunnel_ip': '10.44.44.2/24', 'evpn_wireguard_endpoint_ip': '192.0.2.10'}}
+
+
+def deploy_survey(shared, hosts):
+    return {'aap_evpn_survey_stretches': json.dumps(shared['evpn_stretches']),
+            'aap_evpn_survey_onprem_asn': str(hosts['appliance']['evpn_bgp_asn']),
+            'aap_evpn_survey_infra_asn': str(hosts['relay']['evpn_bgp_asn']),
+            'aap_evpn_survey_workload_asn': str(shared['evpn_bgp_workload_asn']),
+            'aap_evpn_survey_max_prefix': str(shared.get('evpn_bgp_max_prefix', 1000)),
+            'aap_evpn_survey_transport': shared['evpn_transport_type'],
+            'aap_evpn_survey_onprem_ip': hosts['appliance']['evpn_wireguard_tunnel_ip'],
+            'aap_evpn_survey_cloud_ip': hosts['relay']['evpn_wireguard_tunnel_ip'],
+            'aap_evpn_survey_wireguard_port': str(shared['evpn_wireguard_port'])}
+
+
 @pytest.mark.parametrize('case', [
     'valid', 'literal-template', 'invalid-json', 'object', 'empty', 'string-vlan', 'unsupported-transport',
     'missing-all', 'missing-asn', 'blank-asn', 'blank-stretches', 'null-address',
-    'inventory-mismatch', 'inventory-tunnel-mismatch', 'inventory-missing-state', 'inventory-host-mismatch', 'reordered-stretches',
-    'inventory-default-max-prefix', 'inventory-default-network-cidr', 'inventory-quoted-numbers',
-    'inventory-max-prefix-mismatch', 'inventory-network-cidr-mismatch', 'inventory-invalid-asn', 'inventory-invalid-port',
-    'no-mtu', 'safe-mtu', 'missing-workload', 'missing-peer-ip', 'blank-peer-ip', 'invalid-peer-ip-type',
-    'missing-cloud-gateway', 'blank-cloud-gateway', 'whitespace-cloud-gateway',
-    'null-cloud-gateway', 'numeric-cloud-gateway', 'missing-second-cloud-gateway',
-    'missing-relay-reference', 'unknown-relay-reference', 'missing-relay-address',
-    'blank-relay-address', 'null-relay-address', 'numeric-relay-address', 'hostname-relay-address',
+    'inventory-mismatch', 'inventory-tunnel-mismatch', 'inventory-missing-state', 'inventory-host-mismatch',
+    'reordered-stretches', 'inventory-default-max-prefix', 'inventory-quoted-numbers',
+    'inventory-max-prefix-mismatch', 'inventory-invalid-asn', 'inventory-invalid-port',
+    'no-mtu', 'safe-mtu', 'inventory-host-limit-mismatch', 'missing-peer-ip', 'blank-peer-ip', 'invalid-peer-ip-type',
+    'missing-relay', 'missing-appliance',
 ])
 def test_survey_adapter_maps_inputs_and_stops_invalid_requests_before_deploy(tmp_path, case):
-    """Run the real adapter with a recording canonical-playbook boundary, no hosts/API."""
+    """Exercise scalar survey comparisons against real host-scoped inventory."""
     import shutil
 
     source = tmp_path / 'ansible/aap/playbooks'
     source.mkdir(parents=True)
-    shutil.copy2(CAC / 'playbooks/deploy.yml', source / 'deploy.yml')
-    shutil.copy2(CAC / 'playbooks/validate-targets.yml', source / 'validate-targets.yml')
+    for name in ['deploy.yml', 'validate-targets.yml']:
+        shutil.copy2(CAC / 'playbooks' / name, source / name)
     (source.parent / 'tasks').mkdir()
     shutil.copy2(CAC / 'tasks/workload-peers.yml', source.parent / 'tasks/workload-peers.yml')
     canonical = tmp_path / 'ansible/playbooks'
     canonical.mkdir()
     marker = tmp_path / 'canonical-called'
     (canonical / 'deploy.yml').write_text(yaml.safe_dump([{
-        'name': 'Record canonical deployment invocation only', 'hosts': 'cloud_infra:onprem_appliances',
-        'gather_facts': False, 'connection': 'local', 'tasks': [
-            {'name': 'Require normalized types at the canonical boundary', 'ansible.builtin.assert': {'that': [
-                'bgp.onprem_asn is integer', 'tunnel.port is integer', 'stretches is sequence',
-                'not (evpn_add_stretch | default(false)) or evpn_requested_stretch in stretches',
-            ]}},
-            {'name': 'Record invocation in a private fixture directory', 'ansible.builtin.copy': {
-                'dest': str(marker), 'content': 'called', 'mode': '0600'}, 'run_once': True},
-            {'name': 'Capture model at the canonical boundary', 'ansible.builtin.set_stats': {
-                'data': {'stretches': '{{ stretches }}', 'bgp': '{{ bgp }}', 'tunnel': '{{ tunnel }}'},
-                'per_host': False, 'aggregate': False}, 'run_once': True},
-        ],
-    }]))
-    callbacks = tmp_path / 'callbacks'
-    callbacks.mkdir()
-    (callbacks / 'capture.py').write_text('''
-import json, os
-from pathlib import Path
-from ansible.plugins.callback import CallbackBase
-class CallbackModule(CallbackBase):
-    CALLBACK_VERSION = 2.0
-    CALLBACK_TYPE = 'aggregate'
-    CALLBACK_NAME = 'capture'
-    CALLBACK_NEEDS_ENABLED = True
-    def v2_runner_on_ok(self, result):
-        data = result._result.get('ansible_stats', {}).get('data')
-        if data:
-            Path(os.environ['SURVEY_TEST_ARTIFACTS']).write_text(json.dumps(data))
-''')
-    inventory = tmp_path / 'hosts.yml'
-    inventory.write_text(yaml.safe_dump({'all': {'vars': {
-        'bgp': {'onprem_asn': 65001}, 'tunnel': {'port': 1}, 'stretches': [],
-    }, 'children': {
-        'cloud_infra': {'hosts': {'relay': {'ansible_connection': 'local'}}},
-        'onprem_appliances': {'hosts': {'appliance': {'ansible_connection': 'local'}}},
-        'cloud_workload': {'hosts': {'workload': {'private_ip': '192.0.2.30'}}},
-    }}}))
-    # Synthetic user-entered UI answers; production configuration supplies none.
-    model = {
-        'stretches': [{'vlan': 100, 'name': 'configuration-test', 'subnet': '198.51.100.0/24',
-                       'onprem_gateway': '198.51.100.1', 'cloud_gateway': '198.51.100.2'}],
-        'bgp': {'onprem_asn': 65044, 'infra_asn': 65100, 'workload_asn': 65200, 'max_prefix': 1000},
-        'tunnel': {'type': 'wireguard', 'mtu_mode': 'unsafe', 'onprem_ip': '10.44.44.1',
-                   'cloud_ip': '10.44.44.2', 'network_cidr': '10.44.44.0/24', 'port': 51820},
-    }
-    if case == 'no-mtu':
-        del model['tunnel']['mtu_mode']
-    elif case == 'safe-mtu':
-        model['tunnel']['mtu_mode'] = 'safe'
-    if case == 'reordered-stretches':
-        model['stretches'].append({'vlan': 200, 'name': 'second-stretch', 'subnet': '203.0.113.0/24',
-                                   'onprem_gateway': '203.0.113.1', 'cloud_gateway': '203.0.113.2'})
+        'hosts': 'cloud_infra:onprem', 'gather_facts': False, 'connection': 'local', 'tasks': [
+            {'ansible.builtin.assert': {'that': ['evpn_stretches is sequence',
+                'evpn_bgp_asn | int >= 1', 'evpn_wireguard_tunnel_ip is string',
+                'bgp is undefined', 'tunnel is undefined']}},
+            {'ansible.builtin.copy': {'dest': str(marker), 'content': 'called', 'mode': '0600'}, 'run_once': True},
+        ]}]))
+    target = [{'vlan': 100, 'name': 'example', 'subnet': '198.51.100.0/24', 'onprem_gateway': '198.51.100.1'}]
+    shared, hosts = fabric_inputs(target), gateway_inputs()
     if case == 'literal-template':
-        model['stretches'][0]['name'] = '{{ 7 * 7 }}'
-    if case == 'missing-second-cloud-gateway':
-        model['stretches'].append({'vlan': 200, 'name': 'second-stretch', 'subnet': '203.0.113.0/24',
-                                  'onprem_gateway': '203.0.113.1'})
-    elif case == 'missing-cloud-gateway':
-        del model['stretches'][0]['cloud_gateway']
-    elif case in {'blank-cloud-gateway', 'whitespace-cloud-gateway', 'null-cloud-gateway', 'numeric-cloud-gateway'}:
-        model['stretches'][0]['cloud_gateway'] = {
-            'blank-cloud-gateway': '', 'whitespace-cloud-gateway': '   ',
-            'null-cloud-gateway': None, 'numeric-cloud-gateway': 123,
-        }[case]
-    answers = {'aap_evpn_survey_stretches': json.dumps(model['stretches'])}
-    for key, value in model['bgp'].items():
-        answers['aap_evpn_survey_' + key] = str(value)
-    for key, value in model['tunnel'].items():
-        if key == 'mtu_mode':
-            continue
-        variable = {'type': 'transport', 'port': 'wireguard_port'}.get(key, key)
-        answers['aap_evpn_survey_' + variable] = value
+        shared['evpn_stretches'][0]['name'] = '{{ 7 * 7 }}'
+    if case == 'reordered-stretches':
+        shared['evpn_stretches'].append({'vlan': 200, 'name': 'second', 'subnet': '203.0.113.0/24', 'onprem_gateway': '203.0.113.1'})
+    if case == 'inventory-host-limit-mismatch':
+        hosts['appliance']['evpn_bgp_max_prefix'] = 500
+        hosts['relay']['evpn_bgp_max_prefix'] = 2000
+    answers = deploy_survey(shared, hosts)
     if case in {'invalid-json', 'object', 'empty'}:
         answers['aap_evpn_survey_stretches'] = {'invalid-json': '[broken', 'object': '{}', 'empty': '[]'}[case]
-    if case == 'unsupported-transport':
-        answers['aap_evpn_survey_transport'] = 'ipsec'
-    if case == 'string-vlan':
-        answers['aap_evpn_survey_stretches'] = json.dumps([dict(model['stretches'][0], vlan='100')])
-    if case == 'missing-all':
+    elif case == 'unsupported-transport':
+        shared['evpn_transport_type'] = answers['aap_evpn_survey_transport'] = 'aws_vpn'
+    elif case == 'string-vlan':
+        answers['aap_evpn_survey_stretches'] = json.dumps([dict(target[0], vlan='100')])
+    elif case == 'missing-all':
         answers = {}
     elif case == 'missing-asn':
         del answers['aap_evpn_survey_onprem_asn']
@@ -850,98 +817,69 @@ class CallbackModule(CallbackBase):
         answers['aap_evpn_survey_stretches'] = '   '
     elif case == 'null-address':
         answers['aap_evpn_survey_onprem_ip'] = None
-    saved_model = json.loads(json.dumps(model))
-    if case == 'reordered-stretches':
-        saved_model['stretches'].reverse()
     if case == 'inventory-mismatch':
-        saved_model['bgp']['infra_asn'] = 65400
+        hosts['relay']['evpn_bgp_asn'] = 65400
     elif case == 'inventory-tunnel-mismatch':
-        saved_model['tunnel']['port'] = int(model['tunnel']['port']) + 1
+        shared['evpn_wireguard_port'] += 1
     elif case == 'inventory-missing-state':
-        saved_model = {}
+        del shared['evpn_stretches']
+    elif case == 'inventory-host-mismatch':
+        hosts['appliance']['evpn_bgp_workload_asn'] = 65400
     elif case == 'inventory-default-max-prefix':
-        del saved_model['bgp']['max_prefix']
-    elif case == 'inventory-default-network-cidr':
-        del saved_model['tunnel']['network_cidr']
+        del shared['evpn_bgp_max_prefix']
     elif case == 'inventory-quoted-numbers':
-        saved_model['bgp'] = {key: str(value) for key, value in saved_model['bgp'].items()}
-        saved_model['tunnel']['port'] = str(saved_model['tunnel']['port'])
+        shared['evpn_bgp_workload_asn'] = str(shared['evpn_bgp_workload_asn'])
+        shared['evpn_wireguard_port'] = str(shared['evpn_wireguard_port'])
+        for host in hosts.values():
+            host['evpn_bgp_asn'] = str(host['evpn_bgp_asn'])
     elif case == 'inventory-max-prefix-mismatch':
-        saved_model['bgp']['max_prefix'] = 2000
-    elif case == 'inventory-network-cidr-mismatch':
-        saved_model['tunnel']['network_cidr'] = '10.44.44.0/25'
+        shared['evpn_bgp_max_prefix'] = 2000
     elif case == 'inventory-invalid-asn':
-        saved_model['bgp']['onprem_asn'] = 'not-an-asn'
+        hosts['appliance']['evpn_bgp_asn'] = 'not-an-asn'
     elif case == 'inventory-invalid-port':
-        saved_model['tunnel']['port'] = 'not-a-port'
-    inventory.write_text(yaml.safe_dump({'all': {'vars': saved_model, 'children': {
-        'cloud_infra': {'hosts': {'relay': {'ansible_connection': 'local', 'ansible_host': '192.0.2.10'}}},
-        'onprem_appliances': {'hosts': {'appliance': {'ansible_connection': 'local', 'infra_relay_host': 'relay'}}},
-        'cloud_workload': {'hosts': {'workload': {'private_ip': '192.0.2.30'}}},
-    }}}))
-    if 'relay-reference' in case or 'relay-address' in case:
-        data = yaml.safe_load(inventory.read_text())
-        appliance = data['all']['children']['onprem_appliances']['hosts']['appliance']
-        relay = data['all']['children']['cloud_infra']['hosts']['relay']
-        if case == 'missing-relay-reference':
-            del appliance['infra_relay_host']
-        elif case == 'unknown-relay-reference':
-            appliance['infra_relay_host'] = 'unknown-relay'
-        elif case == 'missing-relay-address':
-            del relay['ansible_host']
-        else:
-            relay['ansible_host'] = {'blank-relay-address': '   ', 'null-relay-address': None,
-                                    'numeric-relay-address': 123, 'hostname-relay-address': 'relay.example.test'}[case]
-        inventory.write_text(yaml.safe_dump(data))
-    if case == 'inventory-host-mismatch':
-        data = yaml.safe_load(inventory.read_text())
-        data['all']['children']['onprem_appliances']['hosts']['appliance']['bgp'] = dict(model['bgp'], infra_asn=65400)
-        inventory.write_text(yaml.safe_dump(data))
-    if case in {'missing-workload', 'missing-peer-ip', 'blank-peer-ip', 'invalid-peer-ip-type'}:
-        data = yaml.safe_load(inventory.read_text())
-        if case == 'missing-workload':
-            del data['all']['children']['cloud_workload']
-        else:
-            peer = data['all']['children']['cloud_workload']['hosts']['workload']
-            if case == 'missing-peer-ip':
-                peer.clear()
-            else:
-                peer['private_ip'] = '' if case == 'blank-peer-ip' else 123
-        inventory.write_text(yaml.safe_dump(data))
+        shared['evpn_wireguard_port'] = 'not-a-port'
+    elif case == 'no-mtu':
+        del shared['evpn_transport_mtu_mode']
+    elif case == 'safe-mtu':
+        shared['evpn_transport_mtu_mode'] = 'safe'
+    elif case == 'reordered-stretches':
+        shared['evpn_stretches'].reverse()
+    peer = {'evpn_bgp_ip': '192.0.2.30', 'evpn_bgp_asn': 65200}
+    if case == 'missing-peer-ip':
+        del peer['evpn_bgp_ip']
+    elif case == 'blank-peer-ip':
+        peer['evpn_bgp_ip'] = ''
+    elif case == 'invalid-peer-ip-type':
+        peer['evpn_bgp_ip'] = 42
+    elif case == 'peer-asn-mismatch':
+        peer['evpn_bgp_asn'] = 65300
+    groups = {'cloud_infra': {'hosts': {'relay': hosts['relay']}},
+              'onprem': {'hosts': {'appliance': hosts['appliance']}}, 'cloud_workload': {'hosts': {'workload': peer}}}
+    if case == 'missing-relay':
+        groups['cloud_infra']['hosts'] = {}
+    elif case == 'extra-relay':
+        groups['cloud_infra']['hosts']['other-relay'] = dict(hosts['relay'], ansible_host='192.0.2.11')
+    elif case == 'missing-appliance':
+        groups['onprem']['hosts'] = {}
+    inventory = tmp_path / 'hosts.yml'
+    inventory.write_text(yaml.safe_dump({'all': {'vars': shared, 'children': groups}}))
+    inputs = tmp_path / 'answers.yml'
+    inputs.write_text(yaml.safe_dump(answers))
     if case == 'literal-template':
-        # Both reviewed inventory and UI answers carry literal text, not templates.
-        inventory.write_text(inventory.read_text().replace(
-            "name: '{{ 7 * 7 }}'", "name: !unsafe '{{ 7 * 7 }}'"))
-    inputs = tmp_path / 'answers.json'
-    if case == 'literal-template':
-        # Controller marks survey text unsafe: embedded Jinja must stay data.
-        inputs.write_text(yaml.safe_dump(answers).replace(
-            'aap_evpn_survey_stretches: ', 'aap_evpn_survey_stretches: !unsafe ', 1))
-    else:
-        inputs.write_text(json.dumps(answers))
-    artifacts = tmp_path / 'artifacts.json'
-    env = os.environ | {
-        'ANSIBLE_HOME': str(tmp_path / 'home'), 'ANSIBLE_LOCAL_TEMP': str(tmp_path / 'tmp'),
-        'ANSIBLE_REMOTE_TEMP': str(tmp_path / 'modules'), 'ANSIBLE_NOCOLOR': '1',
-        'ANSIBLE_CALLBACK_PLUGINS': str(callbacks), 'ANSIBLE_CALLBACKS_ENABLED': 'capture',
-        'SURVEY_TEST_ARTIFACTS': str(artifacts), 'ANSIBLE_LOG_PATH': '/dev/null',
-    }
-    result = subprocess.run(['ansible-playbook', '-i', str(inventory), str(source / 'deploy.yml'),
-                             '-e', '@' + str(inputs)], cwd=tmp_path, env=env,
-                            capture_output=True, text=True, timeout=45)
-    if case in {'valid', 'literal-template', 'reordered-stretches', 'no-mtu', 'safe-mtu', 'hostname-relay-address',
-                'inventory-default-max-prefix', 'inventory-default-network-cidr', 'inventory-quoted-numbers'}:
+        inventory.write_text(inventory.read_text().replace("name: '{{ 7 * 7 }}'", "name: !unsafe '{{ 7 * 7 }}'"))
+        inputs.write_text(inputs.read_text().replace('aap_evpn_survey_stretches: ', 'aap_evpn_survey_stretches: !unsafe ', 1))
+    env = os.environ | {'ANSIBLE_HOME': str(tmp_path / 'home'), 'ANSIBLE_LOCAL_TEMP': str(tmp_path / 'local'),
+                        'ANSIBLE_REMOTE_TEMP': str(tmp_path / 'remote'), 'ANSIBLE_NOCOLOR': '1', 'ANSIBLE_LOG_PATH': '/dev/null'}
+    result = subprocess.run(['ansible-playbook', '-i', str(inventory), str(source / 'deploy.yml'), '-e', '@' + str(inputs)],
+                            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=45)
+    if case in {'valid', 'literal-template', 'reordered-stretches', 'no-mtu', 'safe-mtu',
+                'inventory-default-max-prefix', 'inventory-quoted-numbers'}:
         assert_success(result)
         assert marker.exists()
-        assert json.loads(artifacts.read_text()) == model
     else:
         assert result.returncode != 0
-        if 'cloud-gateway' in case:
-            assert 'Every stretch requires a nonempty cloud_gateway' in result.stdout
-        if 'relay-reference' in case or 'relay-address' in case:
-            assert 'Set infra_relay_host to an existing cloud_infra host' in result.stdout
         assert not marker.exists()
-        assert not artifacts.exists()
+
 
 
 def test_native_rbac_target_lists_cover_every_enabled_operation():
@@ -971,7 +909,7 @@ def test_health_scope_stops_false_green_jobs_before_the_canonical_boundary(tmp_p
     canonical.mkdir()
     marker = tmp_path / 'health-called'
     (canonical / 'health_check.yml').write_text(yaml.safe_dump([{
-        'name': 'Record canonical health invocation only', 'hosts': 'cloud_infra:onprem_appliances',
+        'name': 'Record canonical health invocation only', 'hosts': 'cloud_infra:onprem',
         'connection': 'local', 'gather_facts': False, 'tasks': [{
             'name': 'Record the boundary in a private test directory',
             'ansible.builtin.copy': {'dest': str(marker), 'content': 'called', 'mode': '0600'},
@@ -980,18 +918,18 @@ def test_health_scope_stops_false_green_jobs_before_the_canonical_boundary(tmp_p
     }]))
     groups = {
         'cloud_infra': {'hosts': {'relay': {'ansible_connection': 'local', 'ansible_host': '192.0.2.10'}}},
-        'onprem_appliances': {'hosts': {'appliance': {'ansible_connection': 'local', 'ansible_host': '192.0.2.20'}}},
+        'onprem': {'hosts': {'appliance': {'ansible_connection': 'local', 'ansible_host': '192.0.2.20'}}},
     }
     if case == 'empty':
         groups = {}
     elif case == 'missing-relay':
         del groups['cloud_infra']
     elif case == 'missing-appliance':
-        del groups['onprem_appliances']
+        del groups['onprem']
     elif case == 'overlap':
-        groups['onprem_appliances'] = groups['cloud_infra']
+        groups['onprem'] = groups['cloud_infra']
     elif case == 'duplicate-address':
-        groups['onprem_appliances']['hosts']['appliance']['ansible_host'] = '192.0.2.10'
+        groups['onprem']['hosts']['appliance']['ansible_host'] = '192.0.2.10'
     inventory = tmp_path / 'hosts.yml'
     inventory.write_text(yaml.safe_dump({'all': {'children': groups}}))
     env = os.environ | {
@@ -1039,12 +977,12 @@ class ActionModule(ActionBase):
     playbook = tmp_path / 'observe.yml'
     playbook.write_text(yaml.safe_dump([{
         'hosts': 'localhost', 'connection': 'local', 'gather_facts': False,
-        'vars': {'evpn_peer_observation_only': observe},
+        'vars': {'evpn_bgp_workload_asn': 65200, 'evpn_peer_observation_only': observe},
         'tasks': [
             {'name': 'Execute the real Collection discovery tasks',
              'ansible.builtin.include_tasks': str(ROLE / 'tasks/discover_peers.yml')},
             {'name': 'Require normalized nonsecret observations', 'ansible.builtin.assert': {'that': [
-                "_evpn_cloud_infra_observed_workload_peers == [{'name': 'workload', 'private_ip': '192.0.2.30'}]",
+                "_evpn_cloud_infra_observed_workload_peers == [{'name': 'workload', 'evpn_bgp_ip': '192.0.2.30'}]",
                 "groups.get('cloud_workload', []) == []" if observe else "groups['cloud_workload'] == ['workload']",
             ]}},
         ],
@@ -1104,10 +1042,10 @@ def test_add_stretch_uses_native_inventory_and_approval_artifacts(tmp_path, case
     canonical.mkdir(parents=True)
     mutation = tmp_path / 'mutation'
     (canonical / 'deploy.yml').write_text(yaml.safe_dump([{
-        'hosts': 'cloud_infra:onprem_appliances', 'connection': 'local', 'gather_facts': False,
+        'hosts': 'cloud_infra:onprem', 'connection': 'local', 'gather_facts': False,
         'tasks': [
-            {'ansible.builtin.assert': {'that': ['not (evpn_add_stretch | default(false)) or evpn_requested_stretch in stretches',
-                'stretches | length >= 1']}},
+            {'ansible.builtin.assert': {'that': ['not (evpn_add_stretch | default(false)) or evpn_requested_stretch in evpn_stretches',
+                'evpn_stretches | length >= 1']}},
             {'ansible.builtin.fail': {'msg': 'synthetic mutation failure'},
              'when': "test_case == 'failed-apply' and not (evpn_validate_only | default(false))"},
             {'ansible.builtin.copy': {'dest': str(mutation), 'content': 'applied', 'mode': '0600'},
@@ -1190,7 +1128,7 @@ class ActionModule(ActionBase):
             peers = state.get('peers', {'workload': '192.0.2.30'})
             data = {'all': {'vars': state['variables']}, 'cloud_workload': {'hosts': list(peers)},
                     '_meta': {'hostvars': {'relay': {}, 'appliance': {},
-                        **{name: {'private_ip': address} for name, address in peers.items()}}}}
+                        **{name: {'evpn_bgp_ip': address, 'evpn_bgp_asn': state['variables']['evpn_bgp_workload_asn']} for name, address in peers.items()}}}}
         elif url.endswith('/inventory_sources'):
             data = {'count': 1 if scm else 0, 'results': [{'id': 6}] if scm else []}
         elif '/workflow_jobs/' in url:
@@ -1233,11 +1171,11 @@ class CallbackModule(CallbackBase):
             Path(os.environ['NATIVE_ARTIFACTS']).write_text(json.dumps(data))
 ''')
     old = {'vlan': 100, 'name': 'existing', 'subnet': '198.51.100.0/24',
-           'onprem_gateway': '198.51.100.1', 'cloud_gateway': '198.51.100.2'}
+           'onprem_gateway': '198.51.100.1'}
     addition = {'vlan': 300, 'name': 'new', 'subnet': '192.0.2.0/24',
-                'onprem_gateway': '192.0.2.1', 'cloud_gateway': '192.0.2.2'}
+                'onprem_gateway': '192.0.2.1'}
     second = {'vlan': 400, 'name': 'independent', 'subnet': '203.0.113.0/24',
-              'onprem_gateway': '203.0.113.1', 'cloud_gateway': '203.0.113.2'}
+              'onprem_gateway': '203.0.113.1'}
     desired = [old, addition] if case == 'repeat' else [old, second] if case == 'independent' else [old]
     if case == 'conflict':
         desired.append(dict(addition, name='conflicting-existing'))
@@ -1260,25 +1198,33 @@ class CallbackModule(CallbackBase):
             desired = [addition]
         elif case == 'scm-edit':
             desired = [dict(old, name='changed-existing'), addition]
-    product_vars = {'stretches': desired,
-        'bgp': {'onprem_asn': 65001, 'infra_asn': 65002, 'workload_asn': 65003, 'max_prefix': 1000},
-        'tunnel': {'type': 'wireguard', 'port': 51820, 'mtu_mode': 'safe',
-                   'onprem_ip': '10.44.44.1', 'cloud_ip': '10.44.44.2', 'network_cidr': '10.44.44.0/24'}}
+    product_vars = fabric_inputs(desired)
+    hosts = gateway_inputs()
     if case.endswith('-defaults'):
-        del product_vars['bgp']['max_prefix']
-        del product_vars['tunnel']['network_cidr']
+        del product_vars['evpn_bgp_max_prefix']
     elif case.endswith('-quoted-numbers'):
-        product_vars['bgp'] = {key: str(value) for key, value in product_vars['bgp'].items()}
-        product_vars['tunnel']['port'] = str(product_vars['tunnel']['port'])
+        product_vars['evpn_bgp_workload_asn'] = str(product_vars['evpn_bgp_workload_asn'])
+        product_vars['evpn_wireguard_port'] = str(product_vars['evpn_wireguard_port'])
+        for host in hosts.values():
+            host['evpn_bgp_asn'] = str(host['evpn_bgp_asn'])
     if scm:
         product_vars['aap_evpn_inventory_operation'] = 'deploy' if webhook else 'add-stretch'
     if case in {'scm-reviewed-baseline', 'scm-baseline-conflict'}:
         product_vars['aap_evpn_add_stretch_baseline'] = [dict(old, name='wrong')] if case == 'scm-baseline-conflict' else [old]
     if case == 'webhook-stretch-only':
         product_vars['aap_evpn_inventory_operation'] = 'add-stretch'
-    models = [{'name': name, 'address': '192.0.2.10' if name == 'relay' else name,
-               'bgp': product_vars['bgp'], 'tunnel': product_vars['tunnel'],
-               'private_ip': '', 'trunk': '', 'relay': 'relay' if name == 'appliance' else ''} for name in ['appliance', 'relay']]
+    models = []
+    for name, host in sorted(hosts.items()):
+        models.append({'name': name, 'address': host.get('ansible_host', name),
+            'evpn_bgp_asn': int(host['evpn_bgp_asn']), 'evpn_bgp_ip': host['evpn_bgp_ip'],
+            'evpn_bgp_max_prefix': int(product_vars.get('evpn_bgp_max_prefix', 1000)),
+            'evpn_bgp_workload_asn': int(product_vars['evpn_bgp_workload_asn']),
+            'evpn_transport_type': product_vars['evpn_transport_type'],
+            'evpn_transport_mtu_mode': product_vars.get('evpn_transport_mtu_mode', 'safe'),
+            'evpn_wireguard_tunnel_ip': host['evpn_wireguard_tunnel_ip'],
+            'evpn_wireguard_endpoint_ip': host.get('evpn_wireguard_endpoint_ip', ''),
+            'evpn_wireguard_port': int(product_vars['evpn_wireguard_port']),
+            'trunk': ''})
     if case == 'scm-shared-change':
         models[0] = dict(models[0], address='changed-target')
     event = {'awx_webhook_event_type': 'push', 'awx_webhook_payload': {
@@ -1299,7 +1245,7 @@ class CallbackModule(CallbackBase):
     state = tmp_path / 'api.json'
     baseline_evidence = {'inventory': 5, 'targets': models, 'target': baseline}
     if case == 'scm-discovery-baseline-change':
-        baseline_evidence['workload_peers'] = [{'name': 'other', 'private_ip': '192.0.2.99'}]
+        baseline_evidence['workload_peers'] = [{'name': 'other', 'evpn_bgp_ip': '192.0.2.99'}]
     state.write_text(json.dumps({'variables': product_vars | {'private_setting': 'SYNTHETIC-INVENTORY-SECRET'},
         'writes': 0, 'scm': scm, 'webhook': webhook, 'event': event,
         'peers': {} if discovery else {'workload': '192.0.2.30'},
@@ -1307,9 +1253,9 @@ class CallbackModule(CallbackBase):
         'baseline': baseline_evidence}))
     inventory = tmp_path / 'hosts.yml'
     inventory.write_text(yaml.safe_dump({'all': {'vars': product_vars, 'children': {
-        'cloud_infra': {'hosts': {'relay': {'ansible_connection': 'local', 'ansible_host': '192.0.2.10'}}},
-        'onprem_appliances': {'hosts': {'appliance': {'ansible_connection': 'local', 'infra_relay_host': 'relay'}}},
-        'cloud_workload': {'hosts': {} if discovery else {'workload': {'private_ip': '192.0.2.30'}}},
+        'cloud_infra': {'hosts': {'relay': hosts['relay']}},
+        'onprem': {'hosts': {'appliance': hosts['appliance']}},
+        'cloud_workload': {'hosts': {} if discovery else {'workload': {'evpn_bgp_ip': '192.0.2.30', 'evpn_bgp_asn': 65200}}},
     }}}))
     answers = {'evpn_add_stretch': True, 'test_case': case, 'awx_job_id': 11, 'awx_workflow_job_id': 99,
                'evpn_validate_only': True, 'aap_evpn_approval_timeout': 3600,
@@ -1322,9 +1268,7 @@ class CallbackModule(CallbackBase):
         answers['evpn_add_stretch'] = False
     if case.startswith('governed-deploy'):
         answers.update(aap_evpn_governed=True, evpn_add_stretch=False, aap_evpn_survey_stretches=json.dumps(desired))
-        answers.update({'aap_evpn_survey_' + k: v for k, v in product_vars['bgp'].items()})
-        answers.update({'aap_evpn_survey_' + {'type': 'transport', 'port': 'wireguard_port'}.get(k, k): v
-                        for k, v in product_vars['tunnel'].items() if k != 'mtu_mode'})
+        answers.update(deploy_survey(product_vars, hosts))
     inputs = tmp_path / 'inputs.json'
     artifacts = tmp_path / 'artifacts.json'
     env = {k: v for k, v in os.environ.items() if not k.startswith('K8S_AUTH_')} | {
@@ -1371,7 +1315,7 @@ class CallbackModule(CallbackBase):
     assert not mutation.exists() and json.loads(state.read_text())['writes'] == 0
     evidence = json.loads(artifacts.read_text())
     assert evidence['aap_evpn_approved_stretch']['context']['workload_peers'] == [
-        {'name': 'workload', 'private_ip': '192.0.2.30'}]
+        {'name': 'workload', 'evpn_bgp_ip': '192.0.2.30'}]
     assert 'SYNTHETIC-INVENTORY-SECRET' not in artifacts.read_text()
     if case in {'scm-pending', 'scm-combined-stale'}:
         assert evidence['aap_evpn_approved_stretch']['context']['additions'] == [addition, second]
@@ -1379,7 +1323,7 @@ class CallbackModule(CallbackBase):
     if case == 'scm-reviewed-baseline':
         assert evidence['aap_evpn_approved_stretch']['context']['existing'] == [old]
     if case == 'governed-deploy-peer-context':
-        evidence['aap_evpn_approved_stretch']['context']['workload_peers'][0]['private_ip'] = '192.0.2.99'
+        evidence['aap_evpn_approved_stretch']['context']['workload_peers'][0]['evpn_bgp_ip'] = '192.0.2.99'
     if discovery:
         assert evidence['aap_evpn_approved_stretch']['context']['workload_peer_source'] == {
             'mode': 'discovery',
@@ -1393,15 +1337,15 @@ class CallbackModule(CallbackBase):
             changed['discovery_peers']['workload'] = '192.0.2.31'
         elif case.endswith('discovery-namespace'):
             data = yaml.safe_load(inventory.read_text())
-            data['all']['children']['cloud_infra']['hosts']['relay']['frr_kubernetes_namespace'] = 'different-frr'
+            data['all']['children']['cloud_infra']['hosts']['relay']['evpn_bgp_workload_namespace'] = 'different-frr'
             inventory.write_text(yaml.safe_dump(data))
         elif case.endswith('discovery-selector'):
             data = yaml.safe_load(inventory.read_text())
-            data['all']['children']['cloud_infra']['hosts']['relay']['frr_kubernetes_label'] = 'app=other'
+            data['all']['children']['cloud_infra']['hosts']['relay']['evpn_bgp_workload_label'] = 'app=other'
             inventory.write_text(yaml.safe_dump(data))
         elif case.endswith('discovery-mode-change'):
             data = yaml.safe_load(inventory.read_text())
-            data['all']['children']['cloud_workload']['hosts']['workload'] = {'private_ip': '192.0.2.30'}
+            data['all']['children']['cloud_workload']['hosts']['workload'] = {'evpn_bgp_ip': '192.0.2.30'}
             inventory.write_text(yaml.safe_dump(data))
             changed['peers'] = {'workload': '192.0.2.30'}
         state.write_text(json.dumps(changed))
@@ -1409,14 +1353,14 @@ class CallbackModule(CallbackBase):
         data = yaml.safe_load(inventory.read_text())
         peers = data['all']['children']['cloud_workload']['hosts']
         if case.endswith('peer-added'):
-            peers['workload-2'] = {'private_ip': '192.0.2.31'}
+            peers['workload-2'] = {'evpn_bgp_ip': '192.0.2.31', 'evpn_bgp_asn': 65200}
         elif case.endswith('peer-removal'):
             peers.clear()
         else:
-            peers['workload']['private_ip'] = '192.0.2.31'
+            peers['workload']['evpn_bgp_ip'] = '192.0.2.31'
         inventory.write_text(yaml.safe_dump(data))
         changed = json.loads(state.read_text())
-        changed['peers'] = {name: values['private_ip'] for name, values in peers.items()}
+        changed['peers'] = {name: values['evpn_bgp_ip'] for name, values in peers.items()}
         state.write_text(json.dumps(changed))
     if case == 'scm-combined-stale':
         evidence['aap_evpn_approved_stretch']['context']['additions'] = [addition]
@@ -1428,7 +1372,7 @@ class CallbackModule(CallbackBase):
         state.write_text(json.dumps(changed))
     elif case in {'stale', 'governed-deploy-stale'}:
         changed = json.loads(state.read_text())
-        changed['variables']['stretches'].append(second)
+        changed['variables']['evpn_stretches'].append(second)
         state.write_text(json.dumps(changed))
     execution = run(answers | evidence | {'evpn_validate_only': False, 'awx_job_id': 12})
     if case in {'expired', 'stale', 'failed-apply', 'save-failure', 'scm-advanced', 'scm-combined-stale', 'webhook-advanced', 'governed-deploy-stale', 'governed-deploy-expired',
@@ -1445,7 +1389,7 @@ class CallbackModule(CallbackBase):
         assert_success(execution)
         saved = json.loads(state.read_text())
         assert saved['variables']['private_setting'] == 'SYNTHETIC-INVENTORY-SECRET'
-        assert saved['variables']['stretches'] == sorted(desired + ([] if case == 'repeat' or scm or case.startswith('governed-deploy') else [addition]), key=lambda item: item['vlan'])
+        assert saved['variables']['evpn_stretches'] == sorted(desired + ([] if case == 'repeat' or scm or case.startswith('governed-deploy') else [addition]), key=lambda item: item['vlan'])
         assert saved['writes'] == (0 if case == 'repeat' or scm or case.startswith('governed-deploy') else 1)
         assert mutation.exists()
 
@@ -1459,18 +1403,19 @@ def test_additive_templates_preserve_existing_resources_and_keep_full_deploy_beh
     environment.filters['ansible.utils.ipaddr'] = lambda value, query: int(value.split('/')[1])
     environment.filters['combine'] = lambda original, update: original | update
     environment.filters['to_json'] = json.dumps
-    environment.filters['extract'] = lambda name, hosts, path: hosts[name][path[0]][path[1]]
+    environment.filters['extract'] = lambda name, hosts, path: hosts[name][path]
     monkeypatch.setenv('ANSIBLE_LOCAL_TEMP', str(tmp_path / 'ansible-tmp'))
     from ansible.plugins.filter.core import to_bool
     environment.filters['bool'] = to_bool
     old = {'vlan': 100, 'name': 'old', 'subnet': '198.51.100.0/24', 'onprem_gateway': '198.51.100.1'}
     addition = {'vlan': 300, 'name': 'new', 'subnet': '192.0.2.0/24', 'onprem_gateway': '192.0.2.1'}
-    values = {'inventory_hostname': 'appliance', 'stretches': [old, addition], 'evpn_requested_stretch': addition, 'trunk_interface': 'eth1',
-              'tunnel': {'type': 'wireguard', 'onprem_ip': '10.44.44.1', 'cloud_ip': '10.44.44.2'},
-              'bgp': {'onprem_asn': 65001, 'infra_asn': 65002, 'workload_asn': 65003},
+    values = {'inventory_hostname': 'appliance', 'evpn_stretches': [old, addition], 'evpn_requested_stretch': addition, 'evpn_trunk_interface': 'eth1',
+              'evpn_transport_type': 'wireguard', 'evpn_bgp_ip': '10.44.44.1',
+              '_evpn_onprem_appliance_relays': [{'evpn_bgp_ip_resolved': '10.44.44.2', 'evpn_bgp_asn': 65002}],
+              'evpn_bgp_asn': 65001, 'evpn_bgp_workload_asn': 65003,
               '_evpn_onprem_appliance_multihoming': False, '_evpn_onprem_appliance_trunk_port': 'eth1',
               '_evpn_onprem_appliance_trunk_profile': 'ega-trunk-eth1',
-              'groups': {'onprem_appliances': ['appliance']}, 'hostvars': {'appliance': {'bgp': {'onprem_asn': 65001}}},
+              'groups': {'onprem': ['appliance']}, 'hostvars': {'appliance': {'evpn_bgp_asn': 65001}},
               '_evpn_onprem_appliance_trunk_tags': [{'id': 100}, {'id': 777}],
               '_evpn_onprem_appliance_bridge_ports': [
                   {'name': 'vxlan10100', 'vlan': {'mode': 'access', 'tag': 100}, 'stp-hairpin-mode': True},
@@ -1492,7 +1437,7 @@ def test_additive_templates_preserve_existing_resources_and_keep_full_deploy_beh
     assert yaml.safe_load(nmstate.render(retry_values, evpn_add_stretch=True))['interfaces'] == additive
     assert 'ipv4' not in trunk and 'options' not in trunk['bridge']
     combined = yaml.safe_load(nmstate.render(values | {
-        'stretches': [old, addition, dict(addition, vlan=400)],
+        'evpn_stretches': [old, addition, dict(addition, vlan=400)],
         'evpn_stretch_additions': [addition, dict(addition, vlan=400)],
     }, evpn_add_stretch=True))['interfaces']
     assert {item['name'] for item in combined} == {
@@ -1513,7 +1458,7 @@ def test_additive_templates_preserve_existing_resources_and_keep_full_deploy_beh
     assert next(item for item in multihoming if item.get('type') == 'bond')['link-aggregation']['port'] == ['eth1']
     assert next(item for item in multihoming if item['name'] == 'trunk.100')['mac-address'] == '02:00:5e:00:00:01'
     teardown = yaml.safe_load(nmstate.render(values | {
-        'stretches': [], '_evpn_onprem_appliance_absent': ['vxlan10100', 'trunk.100'],
+        'evpn_stretches': [], '_evpn_onprem_appliance_absent': ['vxlan10100', 'trunk.100'],
         '_evpn_onprem_appliance_detach': ['eth1'],
     }))['interfaces']
     assert teardown == [{'name': 'eth1', 'controller': ''}, {'name': 'vxlan10100', 'state': 'absent'},
@@ -1539,18 +1484,20 @@ def test_additive_templates_preserve_existing_resources_and_keep_full_deploy_beh
     assert 'vni 10100' in full_frr and 'vni 10300' in full_frr
 
 
-@pytest.mark.parametrize(('cloud_gateway', 'valid'), [
+@pytest.mark.parametrize(('onprem_gateway', 'valid'), [
     ('192.0.2.2', True), ('192.0.2.2/24', False), ('192.0.2.1/24', False),
     ('192.0.2.0/24', False), ('192.0.2.255/24', False),
-    ('192.0.2.0', False), ('192.0.2.255', False), ('192.0.2.1', False),
+    ('192.0.2.0', False), ('192.0.2.255', False), ('192.0.2.1', True),
     ('203.0.113.2', False), ('not-an-address', False),
 ])
-def test_additive_cloud_gateway_requires_a_plain_distinct_usable_address(cloud_gateway, valid):
+def test_additive_onprem_gateway_requires_a_plain_usable_address(onprem_gateway, valid):
     from ipaddress import ip_interface, ip_network
     from jinja2 import Environment, StrictUndefined
 
-    task = next(task for task in load(ROOT / 'ansible/roles/evpn_onprem_appliance/tasks/validate.yml')
-                if task['name'] == 'Require usable distinct requested gateway addresses in the new subnet')
+    tasks = [task for task in load(ROOT / 'ansible/roles/evpn_onprem_appliance/tasks/validate.yml')
+             if task['name'] in ['Require plain IPv4 addresses for on-prem stretch gateways',
+                                 'Require each on-prem gateway to be a usable host inside its stretch subnet']]
+    assert len(tasks) == 2
 
     def ipaddr(value, query):
         try:
@@ -1569,8 +1516,8 @@ def test_additive_cloud_gateway_requires_a_plain_distinct_usable_address(cloud_g
     environment.filters['ansible.utils.ipaddr'] = ipaddr
     environment.filters['ansible.utils.ipv4'] = ipaddr
     environment.tests['truthy'] = bool
-    item = {'subnet': '192.0.2.0/24', 'onprem_gateway': '192.0.2.1', 'cloud_gateway': cloud_gateway}
-    assert all(environment.compile_expression(expression)(item=item) for expression in task['ansible.builtin.assert']['that']) is valid
+    item = {'subnet': '192.0.2.0/24', 'onprem_gateway': onprem_gateway}
+    assert all(environment.compile_expression(expression)(item=item) for task in tasks for expression in task['ansible.builtin.assert']['that']) is valid
 
 
 @pytest.mark.parametrize('case', [
@@ -1597,8 +1544,8 @@ def test_additive_trunk_guard_rejects_existing_drift_before_mutation(tmp_path, c
     variables = {
         'evpn_add_stretch': True,
         'evpn_existing_stretches': [old], 'evpn_stretch_additions': additions,
-        'evpn_requested_stretch': additions[0], 'stretches': [old] + ([] if additions == [old] else additions),
-        'trunk_interface': 'eth1', '_evpn_onprem_appliance_trunk_port': 'eth1', '_evpn_onprem_appliance_absent': [], '_evpn_onprem_appliance_detach': [],
+        'evpn_requested_stretch': additions[0], 'evpn_stretches': [old] + ([] if additions == [old] else additions),
+        'evpn_trunk_interface': 'eth1', '_evpn_onprem_appliance_trunk_port': 'eth1', '_evpn_onprem_appliance_absent': [], '_evpn_onprem_appliance_detach': [],
         '_evpn_onprem_appliance_desired_conns': profiles + [item['profile-name'] for item in requested],
         '_evpn_onprem_appliance_add_interfaces': requested,
         '_evpn_onprem_appliance_trunk_tags': [{'id': 777}] if case in {'missing-tag', 'repeat-missing-tag'} else [{'id': 100}, {'id': 777}],
@@ -1609,9 +1556,9 @@ def test_additive_trunk_guard_rejects_existing_drift_before_mutation(tmp_path, c
     if case == 'empty-additions':
         variables['evpn_stretch_additions'] = []
     elif case == 'foreign-addition':
-        variables['stretches'] = [old]
+        variables['evpn_stretches'] = [old]
     elif case == 'baseline-edit':
-        variables['stretches'] = [dict(old, name='changed-existing')] + additions
+        variables['evpn_stretches'] = [dict(old, name='changed-existing')] + additions
     play.write_text(yaml.safe_dump([{
         'hosts': 'localhost', 'connection': 'local', 'gather_facts': False, 'vars': variables,
         'tasks': [subset, {'block': [assertion], 'vars': guard['vars']},
@@ -1627,7 +1574,7 @@ def test_additive_trunk_guard_rejects_existing_drift_before_mutation(tmp_path, c
         assert marker.exists()
     else:
         assert result.returncode != 0
-        message = ('must preserve existing stretches' if case in {'empty-additions', 'foreign-addition', 'baseline-edit'}
+        message = ('must preserve existing evpn_stretches' if case in {'empty-additions', 'foreign-addition', 'baseline-edit'}
                    else 'cannot prune or repair unrelated resources')
         assert message in result.stdout
         assert not marker.exists()
@@ -1659,7 +1606,7 @@ def test_additive_role_skips_full_deploy_cleanup_and_service_helpers(tmp_path, r
     play = tmp_path / 'play.yml'
     play.write_text(yaml.safe_dump([{
         'hosts': 'localhost', 'connection': 'local', 'gather_facts': False,
-        'vars': {'evpn_add_stretch': True, 'evpn_validate_only': read_only, 'tunnel': {'type': 'wireguard'},
+        'vars': {'evpn_add_stretch': True, 'evpn_validate_only': read_only, 'evpn_transport_type': 'wireguard',
                  '_evpn_onprem_appliance_multihoming': False},
         'roles': ['appliance'],
     }]))
@@ -1809,10 +1756,10 @@ class FilterModule:
     play.write_text(yaml.safe_dump([{
         'hosts': 'localhost', 'connection': 'local', 'gather_facts': False,
         'vars': {'evpn_add_stretch': True, 'evpn_validate_only': True, 'evpn_existing_stretches': [old],
-                 'evpn_requested_stretch': addition, 'evpn_stretch_additions': additions, 'stretches': [old] + additions,
-                 'trunk_interface': 'eth1', '_evpn_onprem_appliance_trunk_port': 'eth1',
+                 'evpn_requested_stretch': addition, 'evpn_stretch_additions': additions, 'evpn_stretches': [old] + additions,
+                 'evpn_trunk_interface': 'eth1', '_evpn_onprem_appliance_trunk_port': 'eth1',
                  '_evpn_onprem_appliance_trunk_profile': 'ega-trunk-eth1', '_evpn_onprem_appliance_trunk_profile_pattern': 'ega-trunk-',
-                 '_evpn_onprem_appliance_multihoming': False, 'tunnel': {'onprem_ip': '10.44.44.1'},
+                 '_evpn_onprem_appliance_multihoming': False, 'evpn_bgp_ip': '10.44.44.1',
                  'live_network': yaml.safe_dump({'interfaces': live}), 'live_routes': json.dumps(routes),
                  'live_allowed_ips': allowed_ips},
         'roles': ['appliance'],
@@ -1851,7 +1798,7 @@ class FilterModule:
             assert 'censored' in result.stdout
             expected_task = ('Require the existing appliance single peer and valid IPv4 prefixes'
                              if case in {'wg-invalid', 'wg-empty'} else
-                             'Reject stretches overlapping the appliance live WireGuard prefixes')
+                             'Reject evpn_stretches overlapping the appliance live WireGuard prefixes')
             assert expected_task in result.stdout
         else:
             assert expected.get(case, 'overlaps an existing appliance route') in result.stdout
@@ -1913,19 +1860,20 @@ class ActionModule(ActionBase):
         'vars': {'evpn_add_stretch': True, 'evpn_validate_only': case == 'readonly',
                  'evpn_requested_stretch': addition,
                  'evpn_stretch_additions': [addition, dict(addition, vlan=400)] if case == 'multiple' else [addition],
-                 'stretches': [dict(addition, vlan=100), addition] + ([dict(addition, vlan=400)] if case == 'multiple' else []),
-                 'bgp': {'onprem_asn': 65001, 'infra_asn': 65002, 'workload_asn': 65003},
-                 'tunnel': {'type': 'wireguard', 'onprem_ip': '10.44.44.1', 'cloud_ip': '10.44.44.2'},
+                 'evpn_stretches': [dict(addition, vlan=100), addition] + ([dict(addition, vlan=400)] if case == 'multiple' else []),
+                 'evpn_bgp_asn': 65001, 'evpn_bgp_workload_asn': 65003,
+                 'evpn_transport_type': 'wireguard', 'evpn_bgp_ip': '10.44.44.1',
+              '_evpn_onprem_appliance_relays': [{'evpn_bgp_ip_resolved': '10.44.44.2', 'evpn_bgp_asn': 65002}],
                  'evpn_frr_config_template': 'frr-onprem-appliance.conf.j2',
                  'ansible_parent_role_paths': [str(ROOT / 'ansible/roles/evpn_onprem_appliance')],
                  '_evpn_onprem_appliance_state': {'stdout': yaml.safe_dump({'interfaces': [{'profile-name': 'ega-vlan-300'}]})},
                  'frr_running_fixture': running},
         'tasks': [{'ansible.builtin.include_tasks': 'tasks.yml'}]}]))
     inventory = tmp_path / 'inventory.yml'
-    appliances = {'localhost': {'bgp': {'onprem_asn': 65001}}}
+    appliances = {'localhost': {'evpn_bgp_asn': 65001}}
     if case in {'multihoming', 'missing-remote-appliance'}:
-        appliances['other-appliance'] = {'bgp': {'onprem_asn': 65004}}
-    inventory.write_text(yaml.safe_dump({'all': {'children': {'onprem_appliances': {'hosts': appliances}}}}))
+        appliances['other-appliance'] = {'evpn_bgp_asn': 65004}
+    inventory.write_text(yaml.safe_dump({'all': {'children': {'onprem': {'hosts': appliances}}}}))
     commands = tmp_path / 'commands.json'
     env = os.environ | {'ANSIBLE_HOME': str(tmp_path / 'home'), 'ANSIBLE_LOCAL_TEMP': str(tmp_path / 'tmp'),
         'ANSIBLE_LOG_PATH': '/dev/null', 'ANSIBLE_COLLECTIONS_PATH': str(tmp_path / 'collections'),
@@ -1967,7 +1915,7 @@ def test_canonical_health_scope_excludes_pending_vnis_only_during_additive_valid
             if 'ansible.builtin.pause' in task:
                 task['ansible.builtin.pause']['seconds'] = 0
     (tmp_path / 'deploy.yml').write_text(yaml.safe_dump(plays))
-    (tmp_path / 'validate_inputs.yml').write_text((ROOT / 'ansible/playbooks/validate_inputs.yml').read_text())
+    (tmp_path / 'validate_inventory.yml').write_text((ROOT / 'ansible/playbooks/validate_inventory.yml').read_text())
     (tmp_path / 'preflight.yml').write_text((ROOT / 'ansible/playbooks/preflight.yml').read_text())
     (tmp_path / 'health_check.yml').write_text((ROOT / 'ansible/playbooks/health_check.yml').read_text())
     roles = tmp_path / 'roles'
@@ -1995,16 +1943,16 @@ def test_canonical_health_scope_excludes_pending_vnis_only_during_additive_valid
         'when': 'evpn_validate_only | default(false) | bool',
     }]))
     old = {'vlan': 100, 'name': 'old', 'subnet': '198.51.100.0/24',
-           'onprem_gateway': '198.51.100.1', 'cloud_gateway': '198.51.100.2'}
+           'onprem_gateway': '198.51.100.1'}
     addition = dict(old, vlan=300, name='new', subnet='192.0.2.0/24',
-                    onprem_gateway='192.0.2.1', cloud_gateway='192.0.2.2')
+                    onprem_gateway='192.0.2.1')
     additions = [addition, dict(addition, vlan=400)] if case == 'multiple' else [addition]
     target = [old, *additions]
     variables = {
         'ansible_connection': 'local', 'ansible_become': False, 'evpn_add_stretch': True,
         'evpn_health_check_workload': case not in {'health-fabric-only', 'prehealth-workload-false'},
-        'evpn_requested_stretch': addition, 'stretches': target,
-        'tunnel': {'type': 'wireguard', 'cloud_ip': '10.44.44.2', 'onprem_ip': '10.44.44.1'},
+        'evpn_requested_stretch': addition, 'evpn_stretches': target,
+        'evpn_transport_type': 'wireguard', 'evpn_wireguard_tunnel_ip': '10.44.44.1/24',
     }
     if case in {'baseline', 'baseline-extra-vars'}:
         variables['evpn_existing_stretches'] = [old]
@@ -2017,10 +1965,10 @@ def test_canonical_health_scope_excludes_pending_vnis_only_during_additive_valid
         if case == 'health-validation':
             variables['evpn_validate_only'] = True
     extra = tmp_path / 'extra.yml'
-    extra.write_text(yaml.safe_dump({'stretches': variables.pop('stretches')} if 'extra-vars' in case else {}))
+    extra.write_text(yaml.safe_dump({'evpn_stretches': variables.pop('evpn_stretches')} if 'extra-vars' in case else {}))
     inventory = tmp_path / 'inventory.yml'
     inventory.write_text(yaml.safe_dump({'all': {'vars': variables, 'children': {
-        'onprem_appliances': {'hosts': {'appliance': {}}},
+        'onprem': {'hosts': {'appliance': {}}},
     }}}))
     env = os.environ | {'ANSIBLE_HOME': str(tmp_path / 'home'), 'ANSIBLE_LOCAL_TEMP': str(tmp_path / 'tmp'),
                         'ANSIBLE_REMOTE_TEMP': str(tmp_path / 'remote'), 'ANSIBLE_LOG_PATH': '/dev/null'}
@@ -2045,7 +1993,7 @@ def test_regular_collection_playbooks_keep_static_and_discovered_peers(tmp_path,
 
     playbooks = tmp_path / 'playbooks'
     playbooks.mkdir()
-    for name in ['deploy', 'health_check', 'validate_inputs', 'preflight']:
+    for name in ['deploy', 'health_check', 'validate_inventory', 'preflight']:
         plays = load(ROOT / f'ansible/playbooks/{name}.yml')
         # Keep the actual entrypoint/control flow, shortening only its BGP wait.
         for play in plays:
@@ -2061,6 +2009,9 @@ def test_regular_collection_playbooks_keep_static_and_discovered_peers(tmp_path,
         (tasks / 'validate.yml').write_text('[]\n')
         (tasks / 'preflight.yml').write_text('[]\n')
         (tasks / 'health_check.yml').write_text('[]\n')
+    infra_vars = roles / 'evpn_cloud_infra/vars'
+    infra_vars.mkdir()
+    shutil.copy2(ROLE / 'vars/main.yml', infra_vars / 'main.yml')
     infra = roles / 'evpn_cloud_infra/tasks'
     shutil.copy2(ROLE / 'tasks/discover_peers.yml', infra / 'discover_peers.yml')
     shutil.copy2(ROLE / 'tasks/onprem_peers.yml', infra / 'onprem_peers.yml')
@@ -2076,7 +2027,7 @@ def test_regular_collection_playbooks_keep_static_and_discovered_peers(tmp_path,
         health = [*[task for task in load(ROOT / f'ansible/roles/{role}/tasks/health_check.yml') if task['name'] in {
                       'Resolve relay on-prem peers', 'Discover OCP frr-k8s workload peers'}],
                   {'ansible.builtin.assert': {'that': ["groups['cloud_workload'] == ['workload']",
-                                                      "hostvars['workload'].private_ip == '192.0.2.30'",
+                                                      "hostvars['workload'].evpn_bgp_ip == '192.0.2.30'",
                                                       'awx_job_id is not defined',
                                                       'aap_evpn_approved_stretch is not defined']}}]
         (roles / role / 'tasks/health_check.yml').write_text(yaml.safe_dump(health))
@@ -2101,14 +2052,14 @@ class ActionModule(ActionBase):
     inventory = tmp_path / 'inventory.yml'
     inventory.write_text(yaml.safe_dump({'all': {'vars': {
         'ansible_connection': 'local', 'ansible_become': False,
-        'frr_kubernetes_namespace': 'fixture-frr', 'frr_kubernetes_label': 'app=fixture-frr',
-        'bgp': {'onprem_asn': 65001, 'infra_asn': 65002, 'workload_asn': 65003},
-        'private_ip': '198.51.100.10', 'tunnel': {'type': 'wireguard', 'onprem_ip': '192.0.2.1'},
+        'evpn_bgp_workload_namespace': 'fixture-frr', 'evpn_bgp_workload_label': 'app=fixture-frr',
+        'evpn_bgp_asn': 65001, 'evpn_bgp_workload_asn': 65003,
+        'evpn_bgp_ip': '198.51.100.10', 'evpn_transport_type': 'wireguard',
         '_evpn_cloud_infra_onprem_peers': [{'ip': '192.0.2.1', 'asn': 65001, 'name': 'appliance', 'bfd': False}],
     }, 'children': {
         'cloud_infra': {'hosts': {'relay': {}}},
-        'onprem_appliances': {'hosts': {'appliance': {}}},
-        'cloud_workload': {'hosts': {'workload': {'private_ip': '192.0.2.30'}} if declared else {}},
+        'onprem': {'hosts': {'appliance': {'evpn_bgp_ip': '192.0.2.1', 'evpn_bgp_asn': 65001}}},
+        'cloud_workload': {'hosts': {'workload': {'evpn_bgp_ip': '192.0.2.30', 'evpn_bgp_asn': 65003}} if declared else {}},
     }}}))
     env = {k: v for k, v in os.environ.items() if not k.startswith(('K8S_AUTH_', 'AAP_', 'CONTROLLER_'))}
     env.update(ANSIBLE_HOME=str(tmp_path / 'home'), ANSIBLE_LOCAL_TEMP=str(tmp_path / 'tmp'),
@@ -2215,15 +2166,15 @@ class ActionModule(ActionBase):
     play = tmp_path / 'preflight.yml'
     play.write_text(yaml.safe_dump([{
         'hosts': 'relay', 'connection': 'local', 'gather_facts': False,
-        'vars': {'evpn_validate_only': not case.startswith('saved-'), 'bgp': {'workload_asn': 65003},
-                 'tunnel': {'onprem_ip': '192.0.2.1'},
-                 'stretches': [{'subnet': '198.51.100.0/24'}, addition], 'evpn_requested_stretch': addition},
+        'vars': {'evpn_validate_only': not case.startswith('saved-'), 'evpn_bgp_workload_asn': 65003,
+                 '_evpn_cloud_infra_onprem_peers': [{'ip': '192.0.2.1'}],
+                 'evpn_stretches': [{'subnet': '198.51.100.0/24'}, addition], 'evpn_requested_stretch': addition},
         'tasks': [{'ansible.builtin.include_tasks': str(tasks)}],
     }]))
     inventory = tmp_path / 'hosts.yml'
     inventory.write_text(yaml.safe_dump({'all': {'children': {
         'cloud_infra': {'hosts': {'relay': {}}},
-        'cloud_workload': {'hosts': {'workload': {'private_ip': '192.0.2.30'}}},
+        'cloud_workload': {'hosts': {'workload': {'evpn_bgp_ip': '192.0.2.30', 'evpn_bgp_asn': 65200}}},
     }}}))
     env = os.environ | {'ANSIBLE_HOME': str(tmp_path / 'home'), 'ANSIBLE_LOCAL_TEMP': str(tmp_path / 'tmp'),
                         'ANSIBLE_LOG_PATH': '/dev/null', 'ANSIBLE_COLLECTIONS_PATH': str(tmp_path / 'collections'),
@@ -2244,3 +2195,57 @@ class ActionModule(ActionBase):
             assert 'Require the saved WireGuard peer to match the live peer' in result.stdout
         else:
             assert 'Add-Stretch cannot change relay workload neighbors' in result.stdout
+
+
+@pytest.mark.parametrize('case', ['valid', 'defaults', 'quoted-numbers', 'changed-host-limit',
+                                 'changed-asn', 'changed-port', 'changed-prefix', 'changed-limit'])
+def test_scalar_survey_comparisons_follow_host_scope(case):
+    """Evaluate the actual survey assertions without requiring an Ansible worker."""
+    from jinja2 import Environment, StrictUndefined
+
+    shared, hosts = fabric_inputs([]), gateway_inputs()
+    if case == 'defaults':
+        del shared['evpn_bgp_max_prefix']
+    elif case == 'quoted-numbers':
+        shared['evpn_wireguard_port'] = str(shared['evpn_wireguard_port'])
+        hosts['relay']['evpn_bgp_asn'] = str(hosts['relay']['evpn_bgp_asn'])
+    elif case == 'changed-host-limit':
+        hosts['appliance']['evpn_bgp_max_prefix'] = 500
+        hosts['relay']['evpn_bgp_max_prefix'] = 2000
+    answers = deploy_survey(shared, hosts)
+    if case == 'changed-asn':
+        answers['aap_evpn_survey_infra_asn'] = 65400
+    elif case == 'changed-port':
+        answers['aap_evpn_survey_wireguard_port'] = 51821
+    elif case == 'changed-prefix':
+        answers['aap_evpn_survey_cloud_ip'] = '10.44.44.2/25'
+    elif case == 'changed-limit':
+        answers['aap_evpn_survey_max_prefix'] = 999
+    task = next(task for play in load(CAC / 'playbooks/deploy.yml') for task in play.get('tasks', [])
+                if task.get('name') == 'Require survey values to match the effective host and shared inventory inputs')
+    environment = Environment(undefined=StrictUndefined)
+    results = [all(environment.compile_expression(expression)(shared | host | answers | {
+        'group_names': ['onprem' if name == 'appliance' else 'cloud_infra']})
+        for expression in task['ansible.builtin.assert']['that']) for name, host in hosts.items()]
+    assert all(results) is (not case.startswith('changed-'))
+
+
+@pytest.mark.parametrize('field,value', [
+    ('evpn_bgp_asn', 65400), ('evpn_bgp_ip', '10.100.0.2'),
+    ('evpn_wireguard_endpoint_ip', '192.0.2.99'), ('evpn_wireguard_tunnel_ip', '10.44.44.2/25'),
+    ('evpn_bgp_max_prefix', 2000),
+])
+def test_execution_context_binds_scoped_inventory_changes(field, value):
+    from jinja2 import Environment, StrictUndefined
+
+    task = next(task for task in load(CAC / 'tasks/execution-context.yml')
+                if task.get('name') == 'Bind nonsecret effective gateway inputs')
+    expression = task['ansible.builtin.set_fact']['_aap_evpn_target_models'].strip()[2:-2]
+    environment = Environment(undefined=StrictUndefined)
+    evaluate = environment.compile_expression(expression)
+    relay = fabric_inputs([]) | gateway_inputs()['relay']
+    base = {'item': 'relay', '_aap_evpn_target_models': []}
+    original = evaluate(base | {'hostvars': {'relay': relay}})
+    changed = evaluate(base | {'hostvars': {'relay': relay | {field: value}}})
+    assert changed != original
+    assert 'bgp' not in original[0] and 'tunnel' not in original[0]

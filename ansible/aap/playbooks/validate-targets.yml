@@ -12,9 +12,9 @@
         that:
           - ansible_limit | default('') | length == 0
           - groups.get('cloud_infra', []) | length > 0
-          - groups.get('onprem_appliances', []) | length > 0
-          - groups.get('cloud_infra', []) | intersect(groups.get('onprem_appliances', [])) | length == 0
-        fail_msg: Use the full inventory with nonempty, disjoint cloud_infra and onprem_appliances groups; host limits are disabled.
+          - groups.get('onprem', []) | length > 0
+          - groups.get('cloud_infra', []) | intersect(groups.get('onprem', [])) | length == 0
+        fail_msg: Use the full inventory with nonempty, disjoint cloud_infra and onprem groups; host limits are disabled.
 
     - name: Initialize the management identity comparison for this job
       ansible.builtin.set_fact:
@@ -25,7 +25,7 @@
       ansible.builtin.set_fact:
         _aap_evpn_management_targets: "{{ (_aap_evpn_management_targets | default([])) + [hostvars[item].ansible_host | default(item) | string] }}"
         cacheable: false
-      loop: "{{ groups['cloud_infra'] + groups['onprem_appliances'] }}"
+      loop: "{{ groups['cloud_infra'] + groups['onprem'] }}"
       no_log: true
 
     - name: Reject duplicate management targets across gateway inventory identities

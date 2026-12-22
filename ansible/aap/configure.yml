@@ -226,7 +226,7 @@
         that: >-
           ((_aap_evpn_templates | map(attribute='playbook') | list) +
            ['ansible/playbooks/deploy.yml', 'ansible/playbooks/health_check.yml',
-            'ansible/playbooks/validate_inputs.yml',
+            'ansible/playbooks/validate_inventory.yml',
             'ansible/aap/playbooks/validate-targets.yml']) |
           difference(_project_playbooks) | length == 0
         fail_msg: Synchronize an automation Project containing the CaC deploy survey adapter and canonical Collection playbooks.
@@ -362,10 +362,10 @@
         _aap_evpn_inventory_id: "{{ _aap_evpn_local_inventory.id if aap_evpn_inventory_mode == 'local_file' else _aap_evpn_inventory[0].id }}"
       no_log: true
 
-    - name: Require stretches at inventory level rather than shadowing host or group variables
+    - name: Require evpn_stretches at inventory level rather than shadowing host or group variables
       ansible.builtin.assert:
-        that: "'stretches' not in (item.variables | default('{}', true) | from_yaml)"
-        fail_msg: Move the shared stretches list to Inventory Variables (group_vars/all.yml for the initial import); keep host-specific data in host_vars.
+        that: "'evpn_stretches' not in (item.variables | default('{}', true) | from_yaml)"
+        fail_msg: Move the shared evpn_stretches list to Inventory Variables (group_vars/all.yml for the initial import); keep host-specific data in host_vars.
       loop: "{{ _aap_evpn_variable_owners | default([]) }}"
       no_log: true
 

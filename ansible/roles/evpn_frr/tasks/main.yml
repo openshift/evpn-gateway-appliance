@@ -65,9 +65,11 @@
     - name: Require the existing BGP identity and relay peer
       ansible.builtin.assert:
         that:
-          - "('router bgp ' ~ bgp.onprem_asn | string) in _evpn_frr_running.stdout_lines"
-          - "(' bgp router-id ' ~ tunnel.onprem_ip) in _evpn_frr_running.stdout_lines"
-          - "(' neighbor ' ~ tunnel.cloud_ip ~ ' remote-as ' ~ bgp.infra_asn | string) in _evpn_frr_running.stdout_lines"
+          - "('router bgp ' ~ evpn_bgp_asn | string) in _evpn_frr_running.stdout_lines"
+          - "(' bgp router-id ' ~ evpn_bgp_ip) in _evpn_frr_running.stdout_lines"
+          - >-
+            (' neighbor ' ~ _evpn_onprem_appliance_relays[0].evpn_bgp_ip_resolved ~ ' remote-as ' ~
+             _evpn_onprem_appliance_relays[0].evpn_bgp_asn | string) in _evpn_frr_running.stdout_lines
         fail_msg: Add-Stretch cannot change an existing BGP identity or peer; investigate relevant configuration drift.
 
     - name: Preserve existing per-VNI route distinguishers and route targets
@@ -76,7 +78,7 @@
           - _block | length > 0 or item.vlan in _evpn_add_vlans
           - >-
             _block | length == 0 or
-            (_block[0] | regex_findall('(?m)^\s+rd (.+)$')) == [tunnel.onprem_ip ~ ':' ~ (_vni | string)] or
+            (_block[0] | regex_findall('(?m)^\s+rd (.+)$')) == [evpn_bgp_ip ~ ':' ~ (_vni | string)] or
             (item.vlan in _evpn_add_vlans and (_block[0] | regex_findall('(?m)^\s+rd (.+)$')) | length == 0)
           - >-
             _block | length == 0 or
@@ -84,8 +86,8 @@
              (item.vlan in _evpn_add_vlans or _required_imports | difference(_imports) | length == 0))
           - >-
             _block | length == 0 or
-            ((_exports | difference([bgp.onprem_asn ~ ':' ~ _vni]) | length == 0) and
-             (item.vlan in _evpn_add_vlans or _exports == [bgp.onprem_asn ~ ':' ~ _vni]))
+            ((_exports | difference([evpn_bgp_asn ~ ':' ~ _vni]) | length == 0) and
+             (item.vlan in _evpn_add_vlans or _exports == [evpn_bgp_asn ~ ':' ~ _vni]))
           - >-
             _block | length == 0 or item.vlan in _evpn_add_vlans or
             (_block[0] | regex_findall('(?m)^\s+advertise-svi-ip$') | length) == 1
@@ -100,13 +102,13 @@
         _imports: "{{ (_block | first | default('')) | regex_findall('(?m)^\\s+route-target (?:import|both) (.+)$') }}"
         _exports: "{{ (_block | first | default('')) | regex_findall('(?m)^\\s+route-target (?:export|both) (.+)$') }}"
         _expected_imports: >-
-          {{ (groups['onprem_appliances'] | map('extract', hostvars, ['bgp', 'onprem_asn']) |
+          {{ (groups['onprem'] | map('extract', hostvars, 'evpn_bgp_asn') |
               map('int') | unique | map('string') | map('regex_replace', '$', ':' ~ _vni) | list)
-             + [bgp.workload_asn ~ ':' ~ _vni] }}
-        _required_imports: "{{ _expected_imports | difference([bgp.onprem_asn ~ ':' ~ _vni]) }}"
+             + [evpn_bgp_workload_asn ~ ':' ~ _vni] }}
+        _required_imports: "{{ _expected_imports | difference([evpn_bgp_asn ~ ':' ~ _vni]) }}"
         _block: >-
           {{ _evpn_frr_running.stdout | regex_findall('(?ms)^  vni ' ~ _vni ~ '\n(.*?)^  exit-vni') }}
-      loop: "{{ stretches }}"
+      loop: "{{ evpn_stretches }}"
 
 - name: Reconcile FRR only during approved execution
   when: not (evpn_validate_only | default(false) | bool)

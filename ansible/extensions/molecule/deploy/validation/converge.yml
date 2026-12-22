@@ -55,7 +55,7 @@
       environment:
         ANSIBLE_NOCOLOR: "1"
         ANSIBLE_STDOUT_CALLBACK: default
-      loop: "{{ ['deploy', 'validate_inputs'] | product(['ipsec', 'direct-connect']) | list }}"
+      loop: "{{ ['deploy', 'validate_inventory'] | product(['aws_vpn', 'direct-connect']) | list }}"
       register: _additive_transport_deploys
       changed_when: false
       failed_when: false

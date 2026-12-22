@@ -43,7 +43,7 @@
     fail_msg: Remove execution-control flags from inventory and launch the configured workflow to select the operation and phase.
   vars:
     _aap_evpn_job_vars: "{{ _aap_evpn_job.extra_vars | default('{}', true) | from_yaml }}"
-  loop: "{{ ['localhost'] + groups['cloud_infra'] + groups['onprem_appliances'] }}"
+  loop: "{{ ['localhost'] + groups['cloud_infra'] + groups['onprem'] }}"
   no_log: true
 
 - name: Read the native inventory Project workflow and runtime identities
@@ -83,9 +83,9 @@
       - _aap_evpn_job.scm_revision == aap_evpn_automation_revision | default(_aap_evpn_job.scm_revision)
       - not _aap_evpn_reads.results[1].json.scm_update_on_launch
       - not _aap_evpn_reads.results[1].json.allow_override
-      - _aap_evpn_inventory_variables.stretches is sequence
-      - _aap_evpn_inventory_variables.stretches is not string
-      - _aap_evpn_inventory_variables.stretches | length > 0
+      - _aap_evpn_inventory_variables.evpn_stretches is sequence
+      - _aap_evpn_inventory_variables.evpn_stretches is not string
+      - _aap_evpn_inventory_variables.evpn_stretches | length > 0
       - >-
         (_aap_evpn_is_scm and _aap_evpn_reads.results[3].json.count == 1 and
          _aap_evpn_reads.results[3].json.results[0].id == aap_evpn_inventory_source_id | int) or
@@ -137,7 +137,7 @@
       {{ ((_aap_evpn_reads.results[2].json._meta.hostvars.values() | list) +
           (_aap_evpn_reads.results[2].json | dict2items | rejectattr('key', 'in', ['all', '_meta']) |
            map(attribute='value.vars', default={}) | list)) |
-         map('dict2items') | flatten | selectattr('key', 'equalto', 'stretches') | list | length > 0 }}
+         map('dict2items') | flatten | selectattr('key', 'equalto', 'evpn_stretches') | list | length > 0 }}
     _aap_evpn_target_models: []
   no_log: true
 
@@ -146,24 +146,30 @@
     that:
       - not _aap_evpn_has_stretch_overrides
       - >-
-        (groups['cloud_infra'] + groups['onprem_appliances']) |
+        (groups['cloud_infra'] + groups['onprem']) |
         difference(_aap_evpn_reads.results[2].json._meta.hostvars.keys() | list) | length == 0
-    fail_msg: Keep shared stretches in Inventory Variables and use the same enabled gateway targets.
+    fail_msg: Keep shared evpn_stretches in Inventory Variables and use the same enabled gateway targets.
 
 - name: Bind nonsecret effective gateway inputs
   ansible.builtin.set_fact:
     _aap_evpn_target_models: >-
       {{ _aap_evpn_target_models + [{'name': item, 'address': hostvars[item].ansible_host | default(item),
-         'bgp': hostvars[item].bgp, 'tunnel': hostvars[item].tunnel,
-         'private_ip': hostvars[item].private_ip | default(''),
-         'trunk': hostvars[item].trunk_interface | default(''),
-         'relay': hostvars[item].infra_relay_host | default('')}] }}
-  loop: "{{ (groups['cloud_infra'] + groups['onprem_appliances']) | sort }}"
+         'evpn_bgp_asn': hostvars[item].evpn_bgp_asn | int,
+         'evpn_bgp_ip': hostvars[item].evpn_bgp_ip,
+         'evpn_bgp_max_prefix': hostvars[item].evpn_bgp_max_prefix | default(1000) | int,
+         'evpn_bgp_workload_asn': hostvars[item].evpn_bgp_workload_asn | int,
+         'evpn_transport_type': hostvars[item].evpn_transport_type,
+         'evpn_transport_mtu_mode': hostvars[item].evpn_transport_mtu_mode | default('safe'),
+         'evpn_wireguard_tunnel_ip': hostvars[item].evpn_wireguard_tunnel_ip,
+         'evpn_wireguard_endpoint_ip': hostvars[item].evpn_wireguard_endpoint_ip | default(''),
+         'evpn_wireguard_port': hostvars[item].evpn_wireguard_port | int,
+         'trunk': hostvars[item].evpn_trunk_interface | default('')}] }}
+  loop: "{{ (groups['cloud_infra'] + groups['onprem']) | sort }}"
 
 - name: Default to the complete authoritative target
   ansible.builtin.set_fact:
-    _aap_evpn_existing_stretches: "{{ _aap_evpn_inventory_variables.stretches }}"
-    _aap_evpn_stretch_target: "{{ _aap_evpn_inventory_variables.stretches | sort(attribute='vlan') }}"
+    _aap_evpn_existing_stretches: "{{ _aap_evpn_inventory_variables.evpn_stretches }}"
+    _aap_evpn_stretch_target: "{{ _aap_evpn_inventory_variables.evpn_stretches | sort(attribute='vlan') }}"
     _aap_evpn_addition: {}
     _aap_evpn_additions: []
 

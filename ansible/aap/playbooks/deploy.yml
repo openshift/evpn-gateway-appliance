@@ -28,37 +28,24 @@
       ansible.builtin.add_host:
         name: "{{ item.name }}"
         groups: cloud_workload
-        private_ip: "{{ item.private_ip }}"
+        evpn_bgp_ip: "{{ item.evpn_bgp_ip }}"
+        evpn_bgp_asn: "{{ hostvars[groups['cloud_infra'] | first].evpn_bgp_workload_asn }}"
       loop: "{{ _aap_evpn_workload_peers }}"
       when: _aap_evpn_peer_discovery
       changed_when: false
 
 - name: Validate AAP deployment input shape before canonical deployment
-  hosts: cloud_infra:onprem_appliances
+  hosts: cloud_infra:onprem
   connection: local
   become: false
   gather_facts: false
   any_errors_fatal: true
   vars: &deployment_inputs
-    stretches: >-
+    evpn_stretches: >-
       {{ hostvars.localhost._aap_evpn_stretch_target if evpn_add_stretch | default(false) | bool
          else (hostvars.localhost._aap_evpn_stretch_target
                if hostvars.localhost._aap_evpn_workflow.launch_type | default('') == 'webhook'
                else aap_evpn_survey_stretches | from_json) }}
-    bgp: >-
-      {{ hostvars[inventory_hostname].bgp if (evpn_add_stretch | default(false) | bool or
-             hostvars.localhost._aap_evpn_workflow.launch_type | default('') == 'webhook') else
-         {'onprem_asn': aap_evpn_survey_onprem_asn | int,
-          'infra_asn': aap_evpn_survey_infra_asn | int,
-          'workload_asn': aap_evpn_survey_workload_asn | int,
-          'max_prefix': aap_evpn_survey_max_prefix | int} }}
-    tunnel: >-
-      {{ hostvars[inventory_hostname].tunnel if (evpn_add_stretch | default(false) | bool or
-             hostvars.localhost._aap_evpn_workflow.launch_type | default('') == 'webhook') else
-         hostvars[inventory_hostname].tunnel | default({}) |
-         combine({'type': aap_evpn_survey_transport,
-          'onprem_ip': aap_evpn_survey_onprem_ip, 'cloud_ip': aap_evpn_survey_cloud_ip,
-          'network_cidr': aap_evpn_survey_network_cidr, 'port': aap_evpn_survey_wireguard_port | int}) }}
     evpn_existing_stretches: "{{ hostvars.localhost._aap_evpn_existing_stretches if evpn_add_stretch | default(false) | bool else [] }}"
     evpn_requested_stretch: "{{ hostvars.localhost._aap_evpn_addition if evpn_add_stretch | default(false) | bool else {} }}"
     evpn_stretch_additions: "{{ hostvars.localhost._aap_evpn_additions if evpn_add_stretch | default(false) | bool else [] }}"
@@ -86,7 +73,6 @@
         - aap_evpn_survey_transport
         - aap_evpn_survey_onprem_ip
         - aap_evpn_survey_cloud_ip
-        - aap_evpn_survey_network_cidr
         - aap_evpn_survey_wireguard_port
       when:
         - not (evpn_add_stretch | default(false) | bool)
@@ -95,10 +81,10 @@
     - name: Require a complete nonempty JSON stretch list and supported transport
       ansible.builtin.assert:
         that:
-          - stretches is sequence and stretches is not string and stretches is not mapping
-          - stretches | length > 0
-          - tunnel.type == 'wireguard'
-        fail_msg: Supply a nonempty JSON array of all desired stretches and use the supported WireGuard transport.
+          - evpn_stretches is sequence and evpn_stretches is not string and evpn_stretches is not mapping
+          - evpn_stretches | length > 0
+          - evpn_transport_type == 'wireguard'
+        fail_msg: Supply a nonempty JSON array of all desired evpn_stretches and use the supported WireGuard transport.
 
     - name: Require JSON objects with numeric VLAN fields before Collection validation
       ansible.builtin.assert:
@@ -107,63 +93,38 @@
           - item.vlan is defined
           - item.vlan is integer
         fail_msg: Each stretch must be a JSON object with a numeric vlan; use 100 rather than a quoted numeric string.
-      loop: "{{ stretches }}"
-
-    - name: Require cloud gateways before canonical deployment and post-health
-      ansible.builtin.assert:
-        that:
-          - item.cloud_gateway is defined
-          - item.cloud_gateway is string
-          - item.cloud_gateway | trim | length > 0
-        fail_msg: Every stretch requires a nonempty cloud_gateway for canonical post-deployment health, before any gateway changes.
-      loop: "{{ stretches }}"
-
-    # The existing WireGuard client template requires an explicit relay endpoint.
-    - name: Require the relay endpoint before Collection deployment
-      ansible.builtin.assert:
-        that:
-          - infra_relay_host is defined
-          - infra_relay_host in groups['cloud_infra']
-          - hostvars[infra_relay_host].ansible_host is defined
-          - hostvars[infra_relay_host].ansible_host is string
-          - hostvars[infra_relay_host].ansible_host | trim | length > 0
-        fail_msg: Set infra_relay_host to an existing cloud_infra host with a nonempty string ansible_host.
-      when: "'onprem_appliances' in group_names"
+      loop: "{{ evpn_stretches }}"
 
     # Survey answers stay user input. Comparing them with persistent inventory
     # prevents later scheduled health jobs from observing a different target.
     - name: Require the survey target to match saved inventory desired state
       ansible.builtin.assert:
         that:
-          - hostvars[inventory_hostname].stretches is defined
-          - hostvars[inventory_hostname].bgp is defined
-          - hostvars[inventory_hostname].tunnel is defined
-          - >-
-            not (evpn_add_stretch | default(false) | bool) or
-            stretches | sort(attribute='vlan') == hostvars.localhost._aap_evpn_stretch_target
+          - hostvars[inventory_hostname].evpn_stretches is defined
           - >-
             (evpn_add_stretch | default(false) | bool) or
-            stretches | sort(attribute='vlan') == hostvars[inventory_hostname].stretches | sort(attribute='vlan')
+            evpn_stretches | sort(attribute='vlan') == hostvars[inventory_hostname].evpn_stretches | sort(attribute='vlan')
           - >-
             not (evpn_add_stretch | default(false) | bool) or
-            hostvars[inventory_hostname].stretches | sort(attribute='vlan') ==
-            hostvars.localhost._aap_evpn_inventory_variables.stretches | sort(attribute='vlan')
-          - >-
-            bgp | combine({'onprem_asn': bgp.onprem_asn | int,
-              'infra_asn': bgp.infra_asn | int, 'workload_asn': bgp.workload_asn | int,
-              'max_prefix': bgp.max_prefix | default(1000) | int}) ==
-            hostvars[inventory_hostname].bgp | combine({
-              'onprem_asn': hostvars[inventory_hostname].bgp.onprem_asn | int,
-              'infra_asn': hostvars[inventory_hostname].bgp.infra_asn | int,
-              'workload_asn': hostvars[inventory_hostname].bgp.workload_asn | int,
-              'max_prefix': hostvars[inventory_hostname].bgp.max_prefix | default(1000) | int})
-          - >-
-            tunnel | combine({'network_cidr': tunnel.network_cidr | default('10.44.44.0/24'),
-              'port': tunnel.port | int}) ==
-            hostvars[inventory_hostname].tunnel | combine({
-              'network_cidr': hostvars[inventory_hostname].tunnel.network_cidr | default('10.44.44.0/24'),
-              'port': hostvars[inventory_hostname].tunnel.port | int})
+            hostvars[inventory_hostname].evpn_stretches | sort(attribute='vlan') ==
+            hostvars.localhost._aap_evpn_inventory_variables.evpn_stretches | sort(attribute='vlan')
         fail_msg: Import or update the complete inventory desired state, then enter matching survey values before requesting deployment.
+
+    - name: Require survey values to match the effective host and shared inventory inputs
+      ansible.builtin.assert:
+        that:
+          - evpn_transport_type == aap_evpn_survey_transport
+          - evpn_bgp_workload_asn | int == aap_evpn_survey_workload_asn | int
+          - >-
+            evpn_bgp_max_prefix | default(1000) | int ==
+            aap_evpn_survey_max_prefix | int
+          - evpn_wireguard_port | int == aap_evpn_survey_wireguard_port | int
+          - evpn_bgp_asn | int == (aap_evpn_survey_onprem_asn if 'onprem' in group_names else aap_evpn_survey_infra_asn) | int
+          - evpn_wireguard_tunnel_ip == (aap_evpn_survey_onprem_ip if 'onprem' in group_names else aap_evpn_survey_cloud_ip)
+        fail_msg: Enter survey values matching the reviewed host-specific BGP and WireGuard inventory inputs.
+      when:
+        - not (evpn_add_stretch | default(false) | bool)
+        - hostvars.localhost._aap_evpn_workflow.launch_type | default('') != 'webhook'
 
 - name: Run the existing Collection in read-only mode before approval or mutation
   ansible.builtin.import_playbook: ../../playbooks/deploy.yml
