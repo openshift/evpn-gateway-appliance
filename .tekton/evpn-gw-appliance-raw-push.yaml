@@ -1,0 +1,127 @@
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  annotations:
+    build.appstudio.openshift.io/repo: "https://github.com/openshift/evpn-gateway-appliance?rev={{revision}}"
+    build.appstudio.redhat.com/commit_sha: "{{revision}}"
+    build.appstudio.redhat.com/target_branch: "{{target_branch}}"
+    pipelinesascode.tekton.dev/max-keep-runs: "3"
+    pipelinesascode.tekton.dev/on-event: "[push]"
+    pipelinesascode.tekton.dev/on-target-branch: "[release-1.0]"
+  labels:
+    appstudio.openshift.io/application: evpn-gw-appliance
+    appstudio.openshift.io/component: evpn-gw-appliance-raw
+    pipelines.appstudio.openshift.io/type: build
+  name: evpn-gw-appliance-raw-on-push
+  namespace: evpn-gw-appliance-tenant
+spec:
+  timeouts:
+    pipeline: "6h0m0s"
+  params:
+  - name: git-url
+    value: "{{source_url}}"
+  - name: revision
+    value: "{{revision}}"
+  - name: output-image
+    value: "quay.io/redhat-user-workloads/evpn-gw-appliance-tenant/evpn-gw-appliance/raw:{{revision}}"
+  - name: image-expires-after
+    value: ""
+  pipelineSpec:
+    params:
+    - name: git-url
+      type: string
+    - name: revision
+      type: string
+    - name: output-image
+      type: string
+    - name: image-expires-after
+      default: ""
+      type: string
+    results:
+    - name: IMAGE_URL
+      value: $(tasks.build-vm-image.results.IMAGE_URL)
+    - name: IMAGE_DIGEST
+      value: $(tasks.build-vm-image.results.IMAGE_DIGEST)
+    - name: CHAINS-GIT_URL
+      value: $(tasks.clone-repository.results.url)
+    - name: CHAINS-GIT_COMMIT
+      value: $(tasks.clone-repository.results.commit)
+    tasks:
+    - name: init
+      params:
+      - name: image-url
+        value: $(params.output-image)
+      - name: rebuild
+        value: "false"
+      - name: skip-checks
+        value: "false"
+      taskRef:
+        resolver: bundles
+        params:
+        - name: name
+          value: init
+        - name: bundle
+          value: quay.io/konflux-ci/tekton-catalog/task-init:0.4.4@sha256:1037ff844838aacfde4095cee1d1c87ebe77509d921e29d655503dd31e8945e1
+        - name: kind
+          value: task
+    - name: clone-repository
+      params:
+      - name: url
+        value: $(params.git-url)
+      - name: revision
+        value: $(params.revision)
+      - name: ociStorage
+        value: $(params.output-image).git
+      - name: ociArtifactExpiresAfter
+        value: $(params.image-expires-after)
+      runAfter:
+      - init
+      taskRef:
+        resolver: bundles
+        params:
+        - name: name
+          value: git-clone-oci-ta
+        - name: bundle
+          value: quay.io/konflux-ci/tekton-catalog/task-git-clone-oci-ta:0.2.7@sha256:caceec8ef86520059d7ab86b283df07421b47f43071cb5b7c9a43419a74104c9
+        - name: kind
+          value: task
+      when:
+      - input: $(tasks.init.results.build)
+        operator: in
+        values:
+        - "true"
+      workspaces:
+      - name: basic-auth
+        workspace: git-auth
+    - name: build-vm-image
+      params:
+      - name: PLATFORM
+        value: linux/amd64
+      - name: OUTPUT_IMAGE
+        value: $(params.output-image)
+      - name: SOURCE_ARTIFACT
+        value: $(tasks.clone-repository.results.SOURCE_ARTIFACT)
+      - name: IMAGE_TYPE
+        value: raw
+      - name: BIB_CONFIG_FILE
+        value: bib-raw.yaml
+      - name: CONFIG_TOML_FILE
+        value: config.toml
+      runAfter:
+      - clone-repository
+      taskRef:
+        resolver: bundles
+        params:
+        - name: name
+          value: build-vm-image
+        - name: bundle
+          value: quay.io/konflux-ci/tekton-catalog/task-build-vm-image:0.2@sha256:598f07ed30d896af3d1ae54a5511a10a66564865ab5784428af3911c077b8044
+        - name: kind
+          value: task
+      timeout: "4h0m0s"
+    workspaces:
+    - name: git-auth
+  workspaces:
+  - name: git-auth
+    secret:
+      secretName: "{{ git_auth_secret }}"

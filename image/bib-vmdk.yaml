@@ -1,0 +1,11 @@
+# BIB wrapper for the vmdk disk derivative.
+# The build-vm-image task reads exactly three keys.
+# Pipeline parameter IMAGE_TYPE=vmdk; this file is BIB_CONFIG_FILE.
+# See plans/context/evpn-aws/bib-configuration-spec.md.
+#
+# RHEL 10 bootc-image-builder; backward-compatible entry point (see osbuild deprecation notice)
+bootc-builder-image: registry.redhat.io/rhel10/bootc-image-builder@sha256:9ae0788a208517b9aee20e63329f3fcac9620cfbd45c12359d3e4dbffbdef4d8
+# Bootc container built in the team tenant; the nudge chain pins the digest.
+source-image: quay.io/redhat-user-workloads/evpn-gw-appliance-tenant/evpn-gw-appliance/bootc
+# Customer update-channel tag written into the installed image's update origin.
+tagged-as: registry.redhat.io/openshift5/evpn-gateway-appliance-rhel10:v5.1
