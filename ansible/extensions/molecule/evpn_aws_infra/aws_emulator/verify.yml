@@ -1,0 +1,34 @@
+---
+# Final phase assertions: the case sequence must have left both projects empty
+# and the scratch collection's generated inventory must stay secret-free.
+- name: Verify the AWS Emulator lifecycle outcome
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    _ega_region: us-west-2
+    _ega_wg_project: ega-mol-wg
+    _ega_vpn_project: ega-mol-vpn
+  environment:
+    AWS_ENDPOINT_URL: "{{ _ega_emulator_url }}"
+    AWS_SHARED_CREDENTIALS_FILE: "{{ _ega_emulator_dir }}/emulator_credentials"
+    AWS_CONFIG_FILE: "{{ _ega_emulator_dir }}/config"
+    AWS_CA_BUNDLE: "{{ _ega_emulator_dir }}/ca.pem"
+    AWS_EC2_METADATA_DISABLED: "true"
+    AWS_REGION: "{{ _ega_region }}"
+    AWS_DEFAULT_REGION: "{{ _ega_region }}"
+    AWS_PAGER: ""
+    # A controller credential context (a login profile, an exported AWS_PROFILE)
+    # must not reach the tasks: the emulator config's default profile is the only
+    # valid identity for this run.
+    AWS_PROFILE: default
+  tasks:
+    - name: Assert the WireGuard project is empty
+      vars:
+        _ega_project: "{{ _ega_wg_project }}"
+      ansible.builtin.include_tasks: assert-empty.yml
+
+    - name: Assert the VPN project is empty
+      vars:
+        _ega_project: "{{ _ega_vpn_project }}"
+      ansible.builtin.include_tasks: assert-empty.yml
