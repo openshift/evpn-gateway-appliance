@@ -8,7 +8,9 @@ authorization to those operations.
 
 This combined HLD/LLD addresses [CORENET-7509](https://redhat.atlassian.net/browse/CORENET-7509).
 The design was reviewed against local `main` at
-`37db45cc7056a6d55c698c81717570d150e5781a`. Source behavior below refers to that
+`c9185f888fca6e11b2a1a5f69353cec18f50482f`, including the inventory-schema
+migration merged in [PR #85](https://github.com/openshift/evpn-gateway-appliance/pull/85).
+Source behavior below refers to that
 baseline; future interfaces and paths are identified as implementation work.
 Delivery will use three branches: this design document; shared initialization,
 Deploy, Health-Check and Add-Stretch with RBAC, GitOps and production approval;
@@ -57,9 +59,9 @@ Assumptions:
 | --- | --- |
 | [Collection metadata](../../../ansible/galaxy.yml) | `network.evpn_gateway` version `0.1.0`; `extensions/` and lab inventory are excluded from builds |
 | [Deploy](../../../ansible/playbooks/deploy.yml) | Validates both gateway roles, configures relay and appliance, waits for convergence and runs canonical health |
-| [Input validation](../../../ansible/playbooks/validate_inputs.yml) | Controller-side role validation before gateway mutation |
+| [Inventory validation](../../../ansible/playbooks/validate_inventory.yml) | Controller-side role validation before gateway mutation |
 | [Health-check](../../../ansible/playbooks/health_check.yml) | Invokes the `health_check` entry points of `evpn_cloud_infra` and `evpn_onprem_appliance` against their respective groups |
-| [On-prem argument specifications](../../../ansible/roles/evpn_onprem_appliance/meta/argument_specs.yml) | Defines nested stretch, BGP, tunnel and management inputs |
+| [On-prem argument specifications](../../../ansible/roles/evpn_onprem_appliance/meta/argument_specs.yml) | Defines `evpn_stretches` and scoped `evpn_*` BGP, transport and management inputs |
 | [WireGuard keys](../../../ansible/roles/evpn_cloud_infra/tasks/wireguard_keys.yml) | Generates keypairs with controller-side `wg` and loads a persistent local `.wg-keys/keys.yml` cache |
 | [Workload discovery](../../../ansible/roles/evpn_cloud_infra/tasks/discover_peers.yml) | Queries frr-k8s pods only when `cloud_workload` membership is absent |
 | [Network reconciliation](../../../ansible/roles/evpn_onprem_appliance/tasks/nm_networking.yml) | Reconciles complete state and prunes omitted `ega-*` owned profiles |
@@ -71,6 +73,28 @@ preservation. Upgrade depends on Collection lifecycle work tracked by
 [CORENET-7510 / PR #62](https://github.com/openshift/evpn-gateway-appliance/pull/62).
 Integration will target its final reviewed and merged interface, without pinning
 the AAP design to an open PR head or draft variable names.
+
+### Inventory schema compatibility
+
+The AAP layer will use the merged [Collection inventory schema](ansible-inventory-schema.md)
+directly. PR #85 removes the old names without compatibility aliases, so adapters,
+surveys, approval snapshots and tests must migrate together.
+
+| Contract | Required AAP alignment |
+| --- | --- |
+| Host groups | Target `onprem` and `cloud_infra`; resolve relays from inventory membership rather than an explicit `infra_relay_host` input |
+| Shared desired state | Use `evpn_stretches`, `evpn_transport_type`, `evpn_wireguard_port` and `evpn_bgp_workload_asn` |
+| Host-specific inputs | Preserve each host's `evpn_bgp_asn`, `evpn_bgp_ip`, optional `evpn_bgp_max_prefix`, `evpn_wireguard_tunnel_ip` and the relay's `evpn_wireguard_endpoint_ip`; do not flatten them into shared dictionaries |
+| Removed inputs | Do not require production `cloud_gateway`, aggregate `tunnel.network_cidr` or `ocp_pod_network_cidr`; simulator gateway addresses belong only to `evpn_test_workload_gateway_ips` in CI fixtures |
+| Validation and observations | Invoke `validate_inventory.yml`; use peer `evpn_bgp_ip`, shared `evpn_bgp_workload_asn` and the new workload discovery settings |
+
+Initial WireGuard qualification uses one appliance and one relay, matching the
+Collection's transport contract. `ansible_host` identifies SSH management;
+it must not substitute for the explicit WireGuard endpoint or BGP address.
+Approval context must bind the effective per-host values as well as shared
+inputs. Existing additive preservation/overlap checks must be adapted to the new
+peer resolution and rendered AllowedIPs; restoring removed fields as an AAP-only
+product model would violate the thin-layer boundary.
 
 ## Architecture and responsibility
 
@@ -203,14 +227,17 @@ owned networking resources; the survey must clearly request complete desired sta
 
 | Survey input | Collection mapping and validation |
 | --- | --- |
-| Complete stretch list | Decode a structured JSON answer into `stretches[]`: `vlan`, `name`, `subnet`, `onprem_gateway`, `cloud_gateway`; all fields are required |
-| On-prem, relay and workload ASNs | Map integers to `bgp.onprem_asn`, `bgp.infra_asn`, `bgp.workload_asn`; range 1–4294967295 and distinct eBGP ASNs |
-| Maximum prefixes | Map to `bgp.max_prefix`; validate the Collection's supported bounds |
-| Transport and tunnel inputs | Map to `tunnel.type`, `onprem_ip`, `cloud_ip`, `network_cidr`, `port`; initially offer only qualified WireGuard |
+| Complete stretch list | Decode a structured JSON answer into `evpn_stretches[]`: `vlan`, `name`, `subnet`, `onprem_gateway`; all fields are required |
+| On-prem, relay and workload ASNs | For the single-appliance/single-relay WireGuard scope, compare appliance and relay answers with their respective host-scoped `evpn_bgp_asn`; workload ASN maps to shared `evpn_bgp_workload_asn`. Enforce range 1–4294967295 and distinct eBGP ASNs |
+| Maximum prefixes | Compare the existing common survey answer with each gateway's effective `evpn_bgp_max_prefix`, using the Collection default of 1000 when omitted |
+| Transport and tunnel inputs | Map to shared `evpn_transport_type` and `evpn_wireguard_port`, with per-host `evpn_wireguard_tunnel_ip` interface addresses including prefixes. Validate appliance `evpn_bgp_ip` and the relay's explicit `evpn_wireguard_endpoint_ip` from inventory; initially offer only WireGuard |
 
-Every stretch must include `cloud_gateway`: canonical post-deploy health requires
-it even when a gateway role does not consume it. Required inputs for all invoked
-roles, including health, must be validated before gateway mutation.
+Production stretches do not contain `cloud_gateway`. Workload-side gateway
+addresses are CI simulator inputs, separate from the deployment survey and
+product desired state. Required inputs for all invoked roles, including health,
+must be validated before gateway mutation. Do not prompt for the removed
+aggregate tunnel network; the Collection derives appliance advertisements as
+`evpn_bgp_ip/32` and uses `evpn_wireguard_tunnel_ip` for the interface prefix.
 
 The baseline derives VNI as `10000 + vlan`; the on-prem validator permits VLANs
 2–4094. Survey values will be required user answers, not topology defaults hidden
@@ -355,8 +382,9 @@ configuration. When `cloud_workload` is empty, the Collection may continue to
 discover running frr-k8s pods. Because their nodes become relay FRR neighbors,
 the resolved peer set is an explicitly approved runtime input, not an unreviewed
 exception to GitOps authority. Before approval, read-only preflight will record
-the normalized peer names and private IPs together with the discovery cluster,
-namespace and selector context. Inventory-declared peers will be bound in the same
+the normalized peer names and `evpn_bgp_ip` addresses, together with the shared
+`evpn_bgp_workload_asn`, discovery cluster,
+`evpn_bgp_workload_namespace` and `evpn_bgp_workload_label` context. Inventory-declared peers will be bound in the same
 way, without requiring discovery or manual inventory population for dynamic mode.
 
 Inside the serialized mutation job, re-resolve the peers using the same reviewed
@@ -496,7 +524,7 @@ the cache and deployed keys are lost, restore secure backups or follow a reviewe
 recovery procedure. Pod deletion must never imply approval to rotate keys.
 
 Workload discovery is independent: populate `cloud_workload` and required
-`private_ip` values in inventory to use the existing static-peer path without
+`evpn_bgp_ip` and `evpn_bgp_asn` values in inventory to use the existing static-peer path without
 querying Kubernetes. Customers opting into dynamic discovery still need its
 Kubernetes dependencies and credentials, plus the governed
 [peer-set binding contract](#revision-and-approval-binding) for mutation.
@@ -572,6 +600,228 @@ receive AAP, lab or publication credentials.
 
 Production activation will require qualified product support and real AAP/runtime
 and infrastructure acceptance evidence.
+
+### AAP E2E on the existing EC2 runner
+
+Extend CORENET-7508's existing Prow E2E job to qualify the AAP integration for
+CORENET-7509. Reuse its RHEL EC2 VM, candidate images, generated inventory and
+running fabric. Preserve `entrypoint_e2e.sh`, canonical deployment/checks, other
+scenarios and teardown; do not create another VM, fabric or replacement entrypoint.
+See [test placement](ci-bootstrap-spec.md#test-placement).
+
+The CI-only harness under `test/aap/e2e/` will install containerized AAP 2.7 and
+create test prerequisites. Customer-facing `configure.yml` remains unchanged:
+it binds those resources and creates the EVPN templates, workflows and RBAC.
+Real Gateway/Controller APIs and EE jobs run against emulated gateways; this is
+not OpenShift Operator, SCC or customer-network qualification. Initial operation
+coverage is Health-Check and governed Add-Stretch. GitOps/webhook testing is excluded.
+
+#### Transport coverage
+
+Report results by scenario and `evpn_transport_type`:
+
+| Transport | Planned coverage |
+| --- | --- |
+| `wireguard` | Initial AAP phase: Health-Check, governed Add-Stretch, preservation and retry, including stable public WireGuard identities. |
+| `aws_vpn` | Follow-up: qualify Collection and adapter support, including the existing IPsec fixture's appliance-pair topology. Verify healthy VPN sessions and unchanged tunnels, endpoints and keys without exposing secrets. |
+| `direct-connect` | Deferred until transport preflight and suitable infrastructure are available; verify routes and MTU. |
+
+Reuse approval, RBAC, revision-binding, collision and retry cases for each
+qualified transport. Reject unsupported combinations before mutation. Once more
+than one transport is qualified, rotate deterministically, record the selection
+and allow an explicit override for reproduction. Transport-specific changes must
+select the affected scenario; periodic runs should cover all qualified transports.
+
+The future AWS VPN hook must run after the IPsec baseline checks and before
+product teardown. [`ipsec.env`](../../../test/e2e/scenarios/ipsec.env) includes
+`network.evpn_gateway.teardown` inside its playbook list, so appending the hook
+after the complete list is too late. Preserve the existing scenario and fabric.
+Ordinary Collection transport tests do not count as AAP workflow execution;
+emulation does not replace separate real AWS VPN or DX acceptance results.
+
+#### Installing AAP on the RHEL EC2 VM
+
+Use Red Hat's
+[containerized installer](https://docs.redhat.com/en/documentation/red_hat_ansible_automation_platform/2.7/install-con_aap_containerized_installation_intro)
+to run Gateway, Controller and supporting services as rootless Podman containers
+on the existing RHEL VM. Kind supplies EE execution capacity on that same VM;
+no OpenShift installation is needed.
+
+Before enabling the lane, the CI owner must provide these inputs through private
+Prow secret storage, mounted only into trusted, authorized runs:
+
+| Required input | What to supply |
+| --- | --- |
+| Installer | Approved AAP 2.7 containerized installer archive and published checksum. |
+| Subscription | Organization-approved AAP allocation and manifest ZIP permitted for automated testing and repeated disposable activation. Confirm host capacity, parallel runs and entitlement reuse/reclamation with the subscription administrator. |
+| Red Hat registry access | Credentials entitled to pull AAP service images; image access does not activate AAP. |
+| Candidate EE registry | Credentials to publish the candidate EE and let execution pods pull its exact digest. |
+
+Secret references/mount paths and renewal arrangements must be configured before
+enablement; this plan does not imply that an allocation already exists. No
+private installer, manifest, credential or key may enter Git or public artifacts.
+
+Installation will be fully automated:
+
+1. Read the existing VM/SSH provisioning output; check resources, repositories
+   and Podman prerequisites. Use the non-root VM user with privilege escalation
+   for host preparation and user systemd services with lingering.
+2. Verify the installer checksum, generate its inventory and unique temporary
+   passwords/CA key, then run `ansible.containerized_installer.install`. The
+   installer pulls entitled images and creates service certificates.
+3. Wait for trusted HTTPS, import the manifest through the API and verify an
+   active, sufficient subscription. Create temporary API tokens for bootstrap.
+
+Missing inputs fail before installation. Failed activation stops the AAP phase
+and continues cleanup; CI never waits for manual SSH, browser activation or file
+editing. A local manual activation does not qualify this unattended path. Keep
+private material in restricted temporary storage and reuse existing AWS cleanup.
+
+#### How execution pods reach the emulated gateways
+
+CI will create a native Container Group using one job-capable kind node attached
+to the existing containerlab management network. Schedule EE jobs on that node:
+
+```text
+AAP Controller -> kind API -> EE pod sharing the kind node's network
+                                      -> clab -> appliance / relay
+```
+
+The CI bootstrap adds these settings to the native pod specification, retaining
+its ServiceAccount and image-pull settings:
+
+```yaml
+spec:
+  hostNetwork: true
+  dnsPolicy: ClusterFirstWithHostNet
+```
+
+The EE shares the kind node container's network, not the EC2 host's. Ansible uses
+the existing lab SSH key through an AAP Machine credential and management
+addresses read from the fixture. That key is separate from VM-provisioning SSH
+credentials, and this path does not depend on WireGuard or EVPN being healthy.
+
+Keep single-job serialization and permit host networking in the namespace.
+Reuse only the kind/Podman lifecycle patterns from
+[`setup-cluster.sh`](../../../test/e2e/kind/setup-cluster.sh), retaining kind's
+default networking. Preserve existing routes and remove the temporary attachment
+during cleanup. EE pods need no privileged mode or runtime socket for SSH.
+Results qualify this shared node-network profile.
+
+All checks below belong to the CI harness, outside customer `configure.yml`.
+Before fabric operations, launch a CI-owned non-mutating diagnostic Job Template
+and verify each connection from its actual consuming component:
+
+| Path | Required check |
+| --- | --- |
+| Controller -> kind API | Create and monitor an EE job pod on the attached node with the specified network settings. |
+| Kind node -> registry | Pull the exact candidate EE digest for a fresh job using its image-pull secret; cached content alone is insufficient. |
+| EE pod -> Gateway | Resolve its hostname and authenticate over HTTPS with trusted certificates. |
+| EE pod -> gateways | Verify SSH/Ansible access and required privilege escalation on every operation target. |
+| SCM/discovery endpoints | Verify synchronization or read-only discovery from the component using each required endpoint. |
+
+Report sanitized results per check; unused endpoints need a not-applicable reason.
+A host-side probe alone is insufficient. Failure stops operations and continues
+cleanup, including job-pod removal. Workload tests validate the data path separately.
+
+#### Execution order and ownership
+
+```text
+GitHub PR -> existing Prow E2E job
+  provision the existing EC2 VM and optionally install AAP
+  existing entrypoint_e2e.sh
+    -> build candidate images and create fabric
+    -> canonical Deploy and all normal baseline checks
+    -> optional AAP phase, before scenario teardown
+       -> CI bootstrap: prerequisites, candidate EE and generated inputs
+       -> shipped configure.yml twice; verify objects and convergence
+       -> CI diagnostic job and connectivity checks
+       -> AAP Health-Check -> governed Add-Stretch -> preservation/health
+    -> independent traffic/monitoring checks against the expanded target
+    -> existing fabric teardown
+  existing AWS cleanup, including AAP services and private files
+```
+
+The source harness owns bootstrap, input generation, diagnostic fixtures,
+assertions and sanitized results. The release repository owns Prow integration,
+trusted triggers, VM sizing, credential mounts and cleanup wiring. Use the
+approved RHEL AMI and qualify combined CPU, memory, disk and runtime requirements.
+Ordinary E2E must remain runnable with AAP disabled and no AAP credentials.
+
+CI will create isolated organizations, teams/test identities, credentials,
+Project, EE binding and execution capacity, then generate private `user_inputs.yml`.
+Import the running fabric's complete inventory and adjacent `group_vars/` and
+`host_vars/` through `local_file`; do not maintain another host fixture. Existing
+and SCM inventory modes are outside initial coverage.
+
+Synchronize the Project to the exact tested candidate revision and bind the
+matching candidate Collection/EE digest. Include `wireguard-tools`, Collection
+runtime dependencies and the required Gateway CA trust in the EE. Keep CI
+bootstrap and installer material outside published customer configuration.
+
+#### Testing AAP on the already-deployed fabric
+
+Run Health-Check and Day-2 Add-Stretch on the canonical lane's healthy fabric.
+Full Deploy reconciles complete state: supplying only VLAN 300 to a fabric with
+VLANs 100 and 200 may remove the originals. Use Add-Stretch to preserve them.
+
+1. Import the complete baseline, including gateways, BGP/tunnel settings and
+   workload peers, then run AAP Health-Check.
+2. Supply a reserved, non-conflicting VLAN/subnet to the Add-Stretch workflow:
+   preflight -> native approval -> serialized execution-time revalidation ->
+   addition -> health. Prepare the workload-side fixture for actual traffic.
+3. Verify the addition works and existing VLANs, routes, peers and public
+   WireGuard identities remain intact. Repeat it to verify safe, no-change retry.
+4. Run independent traffic/monitoring checks against the complete expanded
+   target, then use the existing teardown.
+
+Original-baseline assertions must run before mutation or accept the expanded
+target afterward. Do not redeploy the old target to satisfy stale assertions.
+Keep webhooks disabled throughout and schedules disabled outside their dedicated
+case. Verify Deploy objects/surveys/workflows/permissions without executing its
+mutation path; full AAP Deploy qualification remains separate.
+
+#### Required evidence and failure handling
+
+| Area | Required evidence |
+| --- | --- |
+| Setup and convergence | Expected objects exist; reapplying `configure.yml` has no unexpected changes. Record candidate SHA, EE digest and inventory identity. |
+| Access and approvals | Real operator/health/approver identities; raw mutation launch denied; complete success-edge map; approval success, denial and expiry; denied requests never mutate. |
+| Read-only execution | Canonical Health-Check runs in the actual EE and leaves managed state unchanged; job status alone is insufficient. |
+| Additive behavior | Successful addition, preserved baseline, no-change retry, collision rejection before writes and complete-target persistence. |
+| Context and concurrency | Changed peers, inputs or revisions invalidate approval; queued mutations revalidate; competing requests stop or require fresh approval instead of overwriting state. |
+| Schedule | Enable a temporary Health-Check schedule, observe a real scheduler-triggered successful job, then remove it and cancel outstanding jobs before other mutations. |
+| Independent acceptance | Existing traffic/monitoring and new-VLAN assertions pass; public WireGuard identities remain stable; named AAP test count is nonzero. |
+| Cleanup | Bounded waits, outstanding-job cancellation, temporary-resource cleanup and AWS deletion after success, failure or interruption. |
+
+Run destructive, stale-context and concurrent cases in dedicated test-owned
+contexts, restoring inputs/resources between cases without silently redeploying
+the fabric. Cases that change live state must declare their postcondition and a
+safe continuation or stop dependent cases.
+
+A canonical baseline failure skips dependent AAP execution with an explicit
+reason while preserving the original failure. An enabled AAP phase failure fails
+the job; it must not silently fall back to a passing Collection-only result.
+Always run cleanup, even if AAP is unreachable. Collect sanitized JUnit/results
+and job/workflow IDs without secrets, manifests, private keys or raw inventories.
+An omitted or zero-test AAP phase is not acceptance evidence.
+
+#### CI approach and remaining coverage choices
+
+| Area | Approach |
+| --- | --- |
+| Change awareness | Extend the existing Prow job's path/dependency matching for AAP and related Collection changes. Run credentialed cases only for trusted, authorized candidates. |
+| Required status | Reuse the existing required E2E status; once AAP coverage is enabled, its failures fail that job. |
+
+Enablement requires private installation/subscription/registry inputs, successful
+unattended installation and activation, measured resource/time limits and proven
+cleanup. These are implementation readiness checks, not completed qualification.
+Formal architecture decisions remain in the repository's decision process.
+
+The remaining coverage choice is how to qualify mutating AAP full Deploy: a
+separately selected complete-target redeploy before Add-Stretch, or dedicated
+Day-1 coverage with AAP as the first deploy actor. Neither may silently replace
+canonical deployment or be claimed from object creation alone.
 
 ## CI, packaging and publication
 
