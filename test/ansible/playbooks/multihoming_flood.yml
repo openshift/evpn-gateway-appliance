@@ -1,0 +1,73 @@
+---
+- name: Require a lab with a standalone workload VTEP
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: The flood regression runs against a standalone workload VTEP
+      ansible.builtin.assert:
+        that: groups.get('cloud_workload', []) | length == 1
+        fail_msg: >-
+          The flood regression needs an inventory whose cloud_workload group holds one
+          standalone workload VTEP. The kind-based multihoming scenario populates that
+          group only during its deploy run, so running the playbook against its staged
+          inventory would exercise nothing.
+
+- name: Verify broadcast and multicast flood handling on the emulated multihoming fabric
+  hosts: cloud_workload
+  become: true
+  gather_facts: false
+  vars:
+    flood_edge: "{{ groups['edge_hosts'] | first }}"
+    flood_hosts: "{{ [inventory_hostname, flood_edge] }}"
+    flood_traffic: [broadcast, multicast]
+    flood_directions: [to_edge, from_edge]
+  tasks:
+    - name: Require the emulated single-edge multihoming lab
+      ansible.builtin.assert:
+        that:
+          - groups.get('cloud_workload', []) | length == 1
+          - groups.get('edge_hosts', []) | length == 1
+          - groups.get('onprem_appliances', []) | length == 2
+          - stretches | length > 0
+
+    - name: Collect all flood probe results
+      block:
+        - name: Create a private probe directory on each endpoint
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: ega-flood-
+          delegate_to: "{{ item }}"
+          loop: "{{ flood_hosts }}"
+          register: flood_directories
+
+        - name: Install the probe on each endpoint
+          ansible.builtin.copy:
+            src: files/evpn_flood_probe.py
+            dest: "{{ item.path }}/probe.py"
+            mode: "0700"
+          delegate_to: "{{ item.item }}"
+          loop: "{{ flood_directories.results }}"
+
+        - name: Initialize probe results
+          ansible.builtin.set_fact:
+            flood_results: []
+
+        - name: Probe each stretched VLAN in both directions
+          ansible.builtin.include_tasks: tasks/multihoming_flood_probe.yml
+          loop: "{{ stretches | product(flood_traffic, flood_directions) | list }}"
+          loop_control:
+            loop_var: probe
+            label: "VLAN {{ probe.0.vlan }} {{ probe.1 }} {{ probe.2 }}"
+
+        - name: Require single delivery and no reflection
+          ansible.builtin.assert:
+            that: flood_results | rejectattr('passed') | list | length == 0
+            fail_msg: "{{ flood_results | to_nice_yaml }}"
+            success_msg: "{{ flood_results | to_nice_yaml }}"
+      always:
+        - name: Remove the probe directories
+          ansible.builtin.file:
+            path: "{{ item.path }}"
+            state: absent
+          delegate_to: "{{ item.item }}"
+          loop: "{{ flood_directories.results | default([]) | selectattr('path', 'defined') | list }}"

@@ -1,0 +1,84 @@
+---
+- name: Run one marked flood probe and count received copies
+  vars:
+    flood_paths: "{{ flood_directories.results | items2dict(key_name='item', value_name='path') }}"
+    flood_vlan: "{{ probe.0.vlan }}"
+    flood_probe_id: "{{ flood_vlan }}-{{ probe.1 }}-{{ probe.2 }}"
+    flood_token: "{{ flood_paths[flood_edge] | basename }}-{{ flood_probe_id }}"
+    flood_workload_interface: "br-vni{{ 10000 + flood_vlan | int }}"
+    flood_edge_interface: "edge-br.{{ flood_vlan }}"
+    flood_sender: "{{ inventory_hostname if probe.2 == 'to_edge' else flood_edge }}"
+    flood_sender_interface: "{{ flood_workload_interface if probe.2 == 'to_edge' else flood_edge_interface }}"
+    flood_observers: >-
+      {{ [{ 'host': flood_edge, 'interfaces': [flood_edge_interface], 'expected': 'one' }]
+         if probe.2 == 'to_edge' else [
+           { 'host': inventory_hostname, 'interfaces': [flood_workload_interface], 'expected': 'at least one' },
+           { 'host': flood_edge, 'interfaces': ['eth1', 'eth2'], 'expected': 'zero' }] }}
+  block:
+    - name: Start captures at the receiving interfaces
+      ansible.builtin.command:
+        argv: >-
+          {{ ['python3', flood_paths[item.host] ~ '/probe.py', 'receive',
+              flood_paths[item.host] ~ '/' ~ flood_probe_id ~ '.ready',
+              flood_paths[item.host] ~ '/' ~ flood_probe_id ~ '.sent',
+              '--traffic', probe.1, '--token', flood_token] + item.interfaces }}
+      delegate_to: "{{ item.host }}"
+      loop: "{{ flood_observers }}"
+      async: 40
+      poll: 0
+      register: flood_captures
+      changed_when: false
+
+    - name: Wait until every capture is listening
+      ansible.builtin.wait_for:
+        path: "{{ flood_paths[item.host] }}/{{ flood_probe_id }}.ready"
+        timeout: 10
+      delegate_to: "{{ item.host }}"
+      loop: "{{ flood_observers }}"
+
+    - name: Send a single marked Ethernet frame
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ flood_paths[flood_sender] }}/probe.py"
+          - send
+          - "{{ flood_sender_interface }}"
+          - --traffic
+          - "{{ probe.1 }}"
+          - --token
+          - "{{ flood_token }}"
+      delegate_to: "{{ flood_sender }}"
+      changed_when: false
+
+    - name: Confirm to each capture that the frame has been sent
+      ansible.builtin.file:
+        path: "{{ flood_paths[item.host] }}/{{ flood_probe_id }}.sent"
+        state: touch
+        mode: "0600"
+      delegate_to: "{{ item.host }}"
+      loop: "{{ flood_observers }}"
+
+    - name: Collect the count from each capture
+      ansible.builtin.async_status:
+        jid: "{{ item.ansible_job_id }}"
+      delegate_to: "{{ item.item.host }}"
+      loop: "{{ flood_captures.results }}"
+      register: flood_counts
+      until: flood_counts is finished
+      retries: 10
+      delay: 1
+      changed_when: false
+
+    - name: Record actual and expected counts by direction and endpoint
+      vars:
+        flood_expected: "{{ item.item.item.expected }}"
+        flood_count: "{{ item.stdout | int }}"
+        flood_passed: >-
+          {{ {'one': flood_count == 1, 'at least one': flood_count > 0, 'zero': flood_count == 0}[flood_expected] }}
+      ansible.builtin.set_fact:
+        flood_results: >-
+          {{ flood_results + [{ 'probe': flood_probe_id, 'host': item.item.item.host,
+                               'expected': flood_expected, 'received': flood_count, 'passed': flood_passed }] }}
+      loop: "{{ flood_counts.results }}"
+      loop_control:
+        label: "{{ item.item.item.host }}"
