@@ -12,3 +12,14 @@ streams:
     notes: >-
       Platform bases (rhel-bootc-aws, rhel-bootc-kvm) may become separate
       bootc Components for AWS vs on-prem; start from generic rhel-bootc.
+  rhel10-vsphere:
+    containerfile: image/rhel10-vsphere/Containerfile
+    gitContext: image/rhel10-vsphere
+    # Build input is the generic EGA, not a platform base: local default, release builds
+    # pin --build-arg EGA_BASE=<generic EGA digest> (Konflux nudge).
+    bootcImage: localhost/evpn-appliance-rhel10:dev
+    notes: >-
+      vSphere derivative of rhel10: open-vm-tools on top of the generic EGA digest.
+      Konflux wires the generic EGA Component as its nudge source; do not point this at
+      rhel-bootc directly or the FRR/payload delta forks. Disk output is vmdk via BIB
+      (image/bib-vmdk.yaml). Generic rhel10 stream unchanged.
