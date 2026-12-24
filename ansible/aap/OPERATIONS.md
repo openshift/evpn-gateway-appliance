@@ -14,6 +14,64 @@ substitute for the governed workflows.
 
 Gateway OS / appliance image Upgrade through bootc is planned for a future delivery.
 
+## Choose the transport
+
+| Inventory `evpn_transport_type` | Deploy | Add-Stretch | Health-Check |
+| --- | --- | --- | --- |
+| `wireguard` | Existing full Collection deployment | Extend existing tunnel prefixes and add VLAN/VNI state | Canonical WireGuard, BGP and EVPN checks |
+| `aws_vpn` | Existing AWS Site-to-Site VPN deployment | Reuse applied IPsec tunnels and add VLAN/VNI state | Canonical Child SA, underlay BGP, EVPN and configured AWS telemetry checks |
+| `direct-connect` | Planned; requires transport preflight | Planned with transport preflight | Existing common Collection checks do not qualify the DX transport |
+
+Select the transport in the reviewed inventory. Deploy's transport answer must
+match it. Add-Stretch and scheduled Health-Check read it from inventory and need
+no new setup objects or transport selector in `user_inputs.yml`. AAP does not
+provision AWS networks, VPNs or customer gateways. Changing underlay requires the
+Collection's normal infrastructure/deployment procedure, never an Add-Stretch.
+
+For **WireGuard**, complete every Deploy question, including each gateway ASN,
+its WireGuard interface address/prefix and the UDP port.
+
+For **AWS VPN**, complete the stretch list, workload ASN, maximum prefixes and
+select `aws_vpn`. Leave the questions marked WireGuard-only empty. The adapter
+uses the reviewed per-host ASNs and the complete two-tunnel handoff; this also
+supports the Collection's existing appliance-pair topology. Native AAP surveys
+show all fields; the adapter enforces the transport-specific required fields.
+
+**Planned Direct Connect support:** the same jobs and workflows will be reused
+once transport preflight is implemented and validated, including underlay
+reachability and MTU checks. The circuit/VIF and routing remain customer-provided.
+The current operation examples cover WireGuard and AWS VPN. Existing generic
+Collection BGP/EVPN checks do not replace the missing DX preflight.
+
+For AWS VPN, shared nonsecret inventory can include:
+
+```yaml
+evpn_transport_type: aws_vpn
+evpn_bgp_workload_asn: 65200
+evpn_bgp_max_prefix: 1000
+evpn_aws_infra_vpc_cidr: 10.100.0.0/16
+evpn_aws_workload_vpc_cidr: 10.200.0.0/16
+evpn_preflight_accept_internet_mode_limits: true
+```
+
+Use your actual workload MTU or the Collection's existing cluster MTU discovery.
+An appliance can have `evpn_bgp_asn: 65044`, `evpn_bgp_ip: 10.44.44.1` and
+`evpn_aws_vpn_customer_gateway_ip: 192.0.2.10`. A second appliance needs its own
+ASN, VTEP, customer gateway and two tunnels. Complete
+`evpn_aws_vpn_bgp_asn` and `evpn_aws_vpn_tunnels` securely using the
+[Collection's AWS VPN inventory contract](../roles/evpn_onprem_appliance/README.md#aws-site-to-site-vpn-evpn_transport_type-aws_vpn).
+These example addresses are illustrative, not a provisioning configuration.
+Never enter tunnel keys in the UI survey or commit plaintext keys to Git.
+
+AWS VPN preflight and execution require the same reviewed handoff and credential
+configuration. An inventory change invalidates pending approval. The context also binds the
+effective VPN handoff by digest, including keys, without publishing them. Add-Stretch also
+compares saved tunnel/key files with the existing Collection templates, checks
+the applied-file marker, healthy tunnels and underlay peers, and rejects prefix
+collisions. Missing files, handoff drift or an unapplied full deployment stop the
+request; Add-Stretch does not repair or restart the VPN. A real AWS/AAP rehearsal
+is required to qualify your environment; offline tests are not live VPN evidence.
+
 ## Deploy
 
 **Survey inputs.**
@@ -26,9 +84,9 @@ fabric inventory; partial host limits are disabled.
 | Prompt | Collection input | Validation boundary |
 | --- | --- | --- |
 | Complete stretch list (JSON textarea) | `evpn_stretches` | Nonempty array; existing Collection validates VLAN 2-4094, names, subnets, gateways and duplicates |
-| On-prem / relay / workload ASN | Host-scoped `evpn_bgp_asn` for appliance/relay; shared `evpn_bgp_workload_asn` | Integer 1-4294967295; Collection requires three distinct ASNs |
+| On-prem / relay / workload ASN | Host-scoped `evpn_bgp_asn` for appliance/relay; shared `evpn_bgp_workload_asn` | Integer 1-4294967295; per-gateway ASN prompts apply to WireGuard; AWS VPN reads per-host ASNs from inventory |
 | Maximum prefixes | Effective `evpn_bgp_max_prefix` on both gateways (default 1000) | Integer 1-4294967295 |
-| Transport | `evpn_transport_type` | WireGuard only; other end-to-end transports are not qualified here |
+| Transport | `evpn_transport_type` | `wireguard` or `aws_vpn`, matching inventory |
 | WireGuard interface addresses | Per-host `evpn_wireguard_tunnel_ip`, such as `10.44.44.1/24` | Include the prefix; the relay outer endpoint comes from inventory `evpn_wireguard_endpoint_ip`, not SSH management |
 | WireGuard UDP port | `evpn_wireguard_port` | Integer 1-65535 |
 
@@ -49,7 +107,7 @@ equal ASNs and invalid addressing fail through Collection validation
 before host mutation. A new-VLAN-only list can remove omitted owned network
 resources during reconciliation and is not an add-stretch request.
 
-Every question is required and has no default answer. `user_inputs.yml` supplies
+Shared questions are required; WireGuard-only questions are required by the adapter for WireGuard and can be left empty for AWS VPN. No answers are prefilled. `user_inputs.yml` supplies
 resource references and setup settings; deployment answers come from the launch
 survey. Fixed object names do not fix deployment values.
 
@@ -192,7 +250,8 @@ target in the preflight job's **Artifacts** before approving. The shared
 [approval and revalidation rules](#approval-concurrency-and-retries) apply.
 
 Add-Stretch extends WireGuard AllowedIPs/routes without rotating keys or restarting
-the interface, creates/ensures approved additional VLANs/VNIs, preserves existing
+the interface. For AWS VPN, it leaves tunnel/key files, services and underlay
+routes untouched. Both supported transports create/ensure approved additional VLANs/VNIs, preserve existing
 trunk tags and ensures only the additional FRR VNI configuration. Relevant ownership, addressing,
 BGP and prefix conflicts stop the request. Missing existing trunk tags are drift
 and fail validation rather than being repaired by an addition. FRR saves approved
@@ -222,7 +281,7 @@ uses its configured inventory, Machine credential and EE, and the complete saved
 `evpn_stretches` and scoped BGP/transport configuration. Managed hosts must already be deployed.
 
 The job invokes the Collection's canonical read-only health playbook. It checks
-FRR availability, gateway BGP sessions and EVPN prefixes, and WireGuard status.
+FRR availability, gateway BGP sessions and EVPN prefixes, plus the selected transport checks: WireGuard state or AWS VPN Child SAs/underlay BGP and configured AWS telemetry.
 Set `evpn_health_check_workload: true` in inventory to also require workload BGP
 sessions, workload EVPN prefixes and remote VTEPs for every stretch after workload
 route advertisements exist. These checks are disabled by default and during
@@ -271,7 +330,7 @@ push events whose repository, protected ref and resulting commit match the
 configured inventory Project and its successful synchronization. PR/tag/delete,
 wrong-repository/ref and stale-commit requests stop before gateway mutation. It
 uses inventory values rather than inventing deployment survey defaults. UI
-launches still require every deployment survey answer and compare those answers
+launches require the applicable deployment survey answers and compare those answers
 with persistent inventory.
 
 Execution re-resolves the branch immediately before mutation. Approval for B

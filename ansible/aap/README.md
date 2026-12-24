@@ -9,7 +9,7 @@ Collection paths below. UI paths refer to AAP 2.7.
 
 Use the current [Collection inventory schema](https://github.com/openshift/evpn-gateway-appliance/blob/main/plans/context/evpn-aws/ansible-inventory-schema.md)
 when running from a source checkout: gateway groups are `onprem` and `cloud_infra`,
-with shared `evpn_stretches` and host-specific `evpn_*` BGP/WireGuard inputs.
+with shared `evpn_stretches` and host-specific `evpn_*` BGP and transport inputs.
 When updating older AAP objects, migrate the inventory first, cancel pending
 approval requests, and reapply configuration to update the surveys. Removed
 legacy input names are not supported.
@@ -90,7 +90,7 @@ process, then register the resulting digest in AAP.
 requirement. Installing the Collection with `ansible-galaxy` alone does not install
 its system packages.
 
-**The selected EE must include `wireguard-tools` and provide an executable `wg`
+**For WireGuard, the selected EE must include `wireguard-tools` and provide an executable `wg`
 command.** WireGuard key generation and public-key derivation run inside the EE,
 while the tunnel runs on the gateways. Install the tooling before launching Deploy.
 
@@ -158,6 +158,7 @@ export EVPN_EE_IMAGE='<REGISTRY>/<REPOSITORY>@sha256:<APPROVED_DIGEST>'
 podman run --rm "$EVPN_EE_IMAGE" ansible --version
 podman run --rm "$EVPN_EE_IMAGE" ansible-galaxy collection list network.evpn_gateway
 podman run --rm "$EVPN_EE_IMAGE" ansible-doc -t role network.evpn_gateway.evpn_preflight
+# Required when running WireGuard operations:
 podman run --rm "$EVPN_EE_IMAGE" wg --version
 podman run --rm "$EVPN_EE_IMAGE" ssh -V
 podman run --rm "$EVPN_EE_IMAGE" python3 -c \
@@ -192,6 +193,49 @@ PY
 Verify image pulling, role resolution and gateway access through AAP before
 production operation. Operational key-retention requirements are in
 [WireGuard identity and recovery](OPERATIONS.md#approval-concurrency-and-retries).
+
+## Select your transport
+
+Set `evpn_transport_type` to `wireguard` or `aws_vpn` in your
+shared gateway inventory, not in `user_inputs.yml`. The same Deploy,
+Add-Stretch and Health-Check objects serve either supported transport; reapply
+`configure.yml` to update their survey definitions. Select the matching transport
+when launching Deploy. Do not mix transports within one inventory. Update both
+the Automation Project and your user-owned EE to matching reviewed Collection
+content containing AWS VPN additive support before running AWS VPN Add-Stretch.
+
+For AWS VPN, provision the AWS/customer-gateway infrastructure first. Supply the
+existing Collection's complete two-tunnel handoff on each appliance:
+`evpn_aws_vpn_customer_gateway_ip`, `evpn_aws_vpn_bgp_asn` and
+`evpn_aws_vpn_tunnels` (`inside_cidr`, `outside_ip`, `secret_preshared_key`).
+Use secure inventory variables with Ansible Vault or your approved credential
+injection; never put preshared keys in surveys, plain Git or the EE image.
+Governed AAP jobs require this complete handoff before preflight rather than
+fetching new tunnel parameters during approval/execution. Ordinary Collection
+runs retain their existing optional AWS handoff lookup.
+
+Use each appliance's own `evpn_bgp_asn` and `evpn_bgp_ip`, plus the shared
+`evpn_bgp_workload_asn` and the correct VPC CIDRs. A pair uses the Collection's
+existing multihoming inventory. AWS tunnel telemetry requires the existing AWS
+credential referenced by `aap_evpn_cloud_credential`; the EE needs the AWS
+libraries and AWS CLI used by the Collection. Attach only the required access.
+With `evpn_aws_vpn_health_check: false`, the Collection skips AWS API telemetry
+while retaining local tunnel and BGP checks. Kubernetes discovery credentials
+remain optional when peers are declared.
+The gateway hosts require Libreswan and the normal product dependencies;
+`wireguard-tools` is needed for WireGuard, not the AWS VPN execution path.
+
+Both internet transports require `evpn_preflight_accept_internet_mode_limits`
+and a workload MTU satisfying the Collection preflight. Do not change transport
+through Add-Stretch.
+
+Direct Connect is planned for this integration after transport preflight is
+implemented and validated. This delivery covers WireGuard and AWS VPN.
+The existing Collection's routed `direct-connect` behavior does not provide
+the missing transport preflight. Future AAP support
+will reuse the same operations with customer-provided circuit/routing and
+validated reachability and MTU; no new provisioning workflow is planned.
+See [transport execution and examples](OPERATIONS.md#choose-the-transport).
 
 ## Prepare your private user_inputs.yml
 
@@ -369,7 +413,7 @@ modes, review the saved AAP inventory. Add-Stretch must also match the already
 configured relay neighbors; apply topology changes through governed Deploy first.
 Standalone read-only Health-Check discovery does not authorize BGP configuration.
 
-Deploy surveys request evpn_stretches, ASNs, transport and tunnel addressing/port.
+Deploy surveys request the complete evpn_stretches, shared BGP settings and transport. WireGuard additionally requires its per-gateway ASNs and tunnel addresses/port; AWS VPN uses host-specific inventory for these values.
 
 **Local-file import.**
 
@@ -437,7 +481,7 @@ and WireGuard interface address/prefix.
 Also set `evpn_preflight_accept_internet_mode_limits: true`, which the WireGuard
 preflight requires, and set `evpn_preflight_workload_mtu` to your workload MTU
 (`0` reads it from the cluster).
-Use the supported WireGuard topology. Group-specific nonsecret overrides can go
+Use the WireGuard or AWS Site-to-Site VPN topology described in [transport selection](OPERATIONS.md#choose-the-transport). Group-specific nonsecret overrides can go
 in `group_vars/cloud_infra.yml`. Named directories containing multiple YAML files,
 such as `group_vars/cloud_infra/`, are also loaded by Ansible.
 

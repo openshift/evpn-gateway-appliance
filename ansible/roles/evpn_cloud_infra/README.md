@@ -76,8 +76,11 @@ against `cloud_infra` and the appliance checks against `onprem`.
 
 ## Additive deployment
 
-Additive deployment currently supports WireGuard only; IPsec and direct-connect
-are rejected during input validation, before live checks or host changes.
+This additive deployment change covers `wireguard` and `aws_vpn`.
+Direct Connect transport preflight is planned separately.
+The relay preserves its existing workload neighbors for both supported transports.
+WireGuard additionally extends its existing peer prefixes/routes; AWS VPN leaves
+relay underlay routing and services unchanged.
 
 The shared Collection Deploy playbook supports `evpn_add_stretch: true` with a
 complete `evpn_stretches` target and `evpn_requested_stretch`. An optional
@@ -86,7 +89,7 @@ from SCM; otherwise only the survey addition is applied. It validates relevant
 live ownership before changing hosts, skips destructive cleanup and preserves
 existing evpn_stretches. `evpn_validate_only: true` runs the same path read-only for
 native AAP preflight. Full deployment retains its normal reconciliation behavior.
-The relay's saved `/etc/wireguard/wg0.conf` must contain one peer matching the live
+For WireGuard, the relay's saved `/etc/wireguard/wg0.conf` must contain one peer matching the live
 tunnel and exactly one `AllowedIPs` setting in that peer.
 See [the Add-Stretch guide](../../aap/OPERATIONS.md#add-stretch-survey-and-safe-operation)
 for native inventory ownership, approval, survey inputs and retry behavior.

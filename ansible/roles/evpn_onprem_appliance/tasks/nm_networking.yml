@@ -197,10 +197,24 @@
       loop: "{{ (_interfaces | subelements('ipv4.address', skip_missing=true)) | product(_additions) | list }}"
       when: item.0.0.name != 'trunk.' ~ item.1.vlan | string
 
+    - name: Verify the existing AWS VPN VTEP interface is unchanged
+      ansible.builtin.assert:
+        that:
+          - _evpn_onprem_appliance_existing_vtep['profile-name'] | default('') == 'ega-dummy-vtep'
+          - _evpn_onprem_appliance_existing_vtep.type | default('') == 'dummy'
+          - _evpn_onprem_appliance_existing_vtep.ipv4.address | default([], true) | length == 1
+          - _evpn_onprem_appliance_existing_vtep.ipv4.address[0].ip | default('') == evpn_bgp_ip
+          - _evpn_onprem_appliance_existing_vtep.ipv4.address[0]['prefix-length'] | default('') | string == '32'
+        fail_msg: Add-Stretch requires the existing owned AWS VPN VTEP address unchanged.
+      vars:
+        _evpn_onprem_appliance_existing_vtep: "{{ _interfaces | selectattr('name', 'equalto', 'ega-vtep') | first | default({}) }}"
+      when: evpn_transport_type == 'aws_vpn'
+
     - name: Read actual appliance WireGuard prefix ownership
       ansible.builtin.command: wg show wg0 allowed-ips
       register: _evpn_onprem_appliance_wg_prefixes
       changed_when: false
+      when: evpn_transport_type == 'wireguard'
       no_log: true
 
     - name: Require the existing appliance single peer and valid IPv4 prefixes
@@ -212,6 +226,7 @@
         fail_msg: Add-Stretch requires an existing appliance WireGuard peer with valid IPv4 AllowedIPs.
       vars:
         _prefixes: "{{ (_evpn_onprem_appliance_wg_prefixes.stdout | replace(',', ' ')).split()[1:] }}"
+      when: evpn_transport_type == 'wireguard'
       no_log: true
 
     - name: Reject evpn_stretches overlapping the appliance live WireGuard prefixes
@@ -221,6 +236,7 @@
           - not (item.1 | ansible.utils.ipaddr('network') | ansible.utils.ipaddr(item.0.subnet))
         fail_msg: The requested stretch overlaps a live appliance WireGuard prefix.
       loop: "{{ _additions | product((_evpn_onprem_appliance_wg_prefixes.stdout | replace(',', ' ')).split()[1:]) | list }}"
+      when: evpn_transport_type == 'wireguard'
       no_log: true
 
     # Query both contained and covering prefixes.

@@ -332,5 +332,5 @@
     fail_msg: The requested stretch overlaps the existing tunnel network.
   vars:
     _tunnel_network: "{{ evpn_wireguard_tunnel_ip | ansible.utils.ipaddr('network/prefix') }}"
-  when: evpn_add_stretch | default(false) | bool
+  when: evpn_add_stretch | default(false) | bool and evpn_transport_type == 'wireguard'
   loop: "{{ evpn_stretch_additions | default([evpn_requested_stretch] if evpn_add_stretch | default(false) | bool else []) }}"

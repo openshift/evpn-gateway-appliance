@@ -155,8 +155,8 @@ against `onprem` and the relay checks against `cloud_infra`.
   the Molecule lane against a veth stand-in trunk; it is not yet validated
   against actual hardware or a real tagged customer trunk (source-audit.md).
 - This role configures WireGuard and IPsec endpoints; `direct-connect` uses an
-  externally configured routed underlay. Its transport preflight is deferred;
-  only the common health checks run until Direct Connect support is added.
+  externally configured routed underlay. Transport-specific DX preflight is not
+  implemented; common BGP/EVPN health checks do not qualify the DX transport.
 - WireGuard and EVPN have no inbound/outbound route policy beyond a
   defensive EVPN `maximum-prefix`; IPsec underlay IPv4 has the VPC/VTEP prefix
   lists described above. See the comment at the top of
@@ -239,8 +239,14 @@ BFD is enabled on both relay sessions.
 
 ## Additive deployment
 
-Additive deployment currently supports WireGuard only; IPsec and direct-connect
-are rejected during input validation, before live checks or host changes.
+This additive deployment change covers `wireguard` and `aws_vpn`.
+Direct Connect transport preflight is planned separately.
+AWS VPN additions require the deployed two-tunnel handoff unchanged: saved
+connection/key files must match the existing templates and applied-file marker,
+underlay BGP and Child SAs must be healthy, and additions must not overlap AWS
+VPC prefixes or existing routes. The operation does not configure/restart IPsec,
+change keys, disable WireGuard, or rewrite the existing VTEP/bond. Full Deploy
+remains the path for underlay changes.
 
 The shared Collection Deploy playbook supports `evpn_add_stretch: true` with a
 complete `evpn_stretches` target and `evpn_requested_stretch`. An optional

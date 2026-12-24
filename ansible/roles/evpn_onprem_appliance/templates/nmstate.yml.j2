@@ -19,7 +19,7 @@ interfaces:
 interfaces: []
 {% endif %}
 {# Outside teardown, evpn_transport_type ipsec also adds the VTEP dummy holding evpn_bgp_ip. #}
-{% if ipsec %}
+{% if ipsec and not (evpn_add_stretch | default(false) | bool) %}
   - name: ega-vtep
     type: dummy
     state: up
@@ -137,7 +137,7 @@ interfaces: []
   - name: {{ iface }}
     state: absent
 {% endfor %}
-{% if ipsec %}
+{% if ipsec and not (evpn_add_stretch | default(false) | bool) %}
 {# While neither tunnel provides a route to a VPC, kernel policy rules drop its traffic rather than send cleartext
    VXLAN by a covering route: suppress-prefix-length skips main-table routes shorter than the VPC prefix, so only a
    tunnel's BGP route matches; otherwise the next rule blackholes. The route to ega-vtep's own address keeps the rules on its profile (nmstate stores

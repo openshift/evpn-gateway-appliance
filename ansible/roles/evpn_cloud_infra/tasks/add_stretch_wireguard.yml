@@ -1,27 +1,10 @@
 ---
-# Reuse the deployed tunnel. Only relevant prefixes/route ownership are checked;
-# unrelated management routes and host configuration do not block an addition.
+# Extend only the existing WireGuard peer prefixes and routes.
 - name: Validate and extend routing for the approved additions
   vars:
     _additions: "{{ evpn_stretch_additions | default([evpn_requested_stretch]) }}"
     _subnets: "{{ _additions | map(attribute='subnet') | list }}"
   block:
-    # VLAN addition must not adopt discovery changes as BGP reconfiguration.
-    - name: Read the deployed relay neighbors before adding a stretch
-      ansible.builtin.command:
-        argv: [podman, exec, frr, vtysh, -c, show running-config]
-      register: _evpn_cloud_infra_stretch_relay_bgp
-      changed_when: false
-      no_log: true
-
-    - name: Require workload neighbors to match the existing relay configuration
-      ansible.builtin.assert:
-        that:
-          - >-
-            (_evpn_cloud_infra_stretch_relay_bgp.stdout | regex_findall('(?m)^ neighbor (\S+) remote-as ' ~ (evpn_bgp_workload_asn | string) ~ '$') | sort) ==
-            (groups.get('cloud_workload', []) | map('extract', hostvars, 'evpn_bgp_ip') | unique | sort)
-        fail_msg: Add-Stretch cannot change relay workload neighbors; review and apply topology changes through governed Deploy first.
-
     - name: Read the current WireGuard peer and prefix ownership
       ansible.builtin.command: wg show wg0 allowed-ips
       register: _evpn_cloud_infra_stretch_peer

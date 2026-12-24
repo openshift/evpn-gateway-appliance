@@ -160,11 +160,17 @@
          'evpn_bgp_workload_asn': hostvars[item].evpn_bgp_workload_asn | int,
          'evpn_transport_type': hostvars[item].evpn_transport_type,
          'evpn_transport_mtu_mode': hostvars[item].evpn_transport_mtu_mode | default('safe'),
-         'evpn_wireguard_tunnel_ip': hostvars[item].evpn_wireguard_tunnel_ip,
+         'trunk': hostvars[item].evpn_trunk_interface | default('')} | combine({'evpn_wireguard_tunnel_ip': hostvars[item].evpn_wireguard_tunnel_ip,
          'evpn_wireguard_endpoint_ip': hostvars[item].evpn_wireguard_endpoint_ip | default(''),
-         'evpn_wireguard_port': hostvars[item].evpn_wireguard_port | int,
-         'trunk': hostvars[item].evpn_trunk_interface | default('')}] }}
+         'evpn_wireguard_port': hostvars[item].evpn_wireguard_port | int}
+         if hostvars[item].evpn_transport_type == 'wireguard' else {
+         'aws_vpn_customer_gateway_ip': hostvars[item].evpn_aws_vpn_customer_gateway_ip | default(''),
+         'aws_vpn_bgp_asn': hostvars[item].evpn_aws_vpn_bgp_asn | default(0) | int,
+         'aws_vpn_handoff_digest': hostvars[item].evpn_aws_vpn_tunnels | default([]) | to_json(sort_keys=true) | hash('sha256'),
+         'aws_vpn_inside_cidrs': hostvars[item].evpn_aws_vpn_tunnels | default([]) | map(attribute='inside_cidr') | sort | list,
+         'aws_vpn_outside_ips': hostvars[item].evpn_aws_vpn_tunnels | default([]) | map(attribute='outside_ip', default='') | sort | list})] }}
   loop: "{{ (groups['cloud_infra'] + groups['onprem']) | sort }}"
+  no_log: true
 
 - name: Default to the complete authoritative target
   ansible.builtin.set_fact:

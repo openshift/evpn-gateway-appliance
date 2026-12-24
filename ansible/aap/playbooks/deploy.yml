@@ -66,15 +66,28 @@
         fail_msg: Complete every required deployment survey question in the AAP launch dialog.
       loop:
         - aap_evpn_survey_stretches
-        - aap_evpn_survey_onprem_asn
-        - aap_evpn_survey_infra_asn
         - aap_evpn_survey_workload_asn
         - aap_evpn_survey_max_prefix
         - aap_evpn_survey_transport
+      when:
+        - not (evpn_add_stretch | default(false) | bool)
+        - hostvars.localhost._aap_evpn_workflow.launch_type | default('') != 'webhook'
+
+    - name: Require WireGuard survey answers only for the WireGuard transport
+      ansible.builtin.assert:
+        that:
+          - vars[item] is defined
+          - vars[item] is not none
+          - vars[item] | string | trim | length > 0
+        fail_msg: Complete the WireGuard ASN, interface address and UDP port questions.
+      loop:
+        - aap_evpn_survey_onprem_asn
+        - aap_evpn_survey_infra_asn
         - aap_evpn_survey_onprem_ip
         - aap_evpn_survey_cloud_ip
         - aap_evpn_survey_wireguard_port
       when:
+        - evpn_transport_type == 'wireguard'
         - not (evpn_add_stretch | default(false) | bool)
         - hostvars.localhost._aap_evpn_workflow.launch_type | default('') != 'webhook'
 
@@ -83,8 +96,34 @@
         that:
           - evpn_stretches is sequence and evpn_stretches is not string and evpn_stretches is not mapping
           - evpn_stretches | length > 0
-          - evpn_transport_type == 'wireguard'
-        fail_msg: Supply a nonempty JSON array of all desired evpn_stretches and use the supported WireGuard transport.
+          - evpn_transport_type in ['wireguard', 'aws_vpn']
+        fail_msg: Supply a nonempty JSON array of all desired evpn_stretches and select the configured transport.
+
+    - name: Require one reviewed transport across every gateway
+      ansible.builtin.assert:
+        that:
+          - >-
+            (groups['cloud_infra'] + groups['onprem']) | map('extract', hostvars, 'evpn_transport_type') |
+            unique | list == [evpn_transport_type]
+        fail_msg: All gateway hosts must use the same reviewed evpn_transport_type.
+
+    # AAP approvals bind existing inventory/credential inputs. Automatic handoff
+    # discovery remains available to ordinary Collection runs, not governed jobs.
+    - name: Require the complete reviewed AWS VPN handoff before approval
+      ansible.builtin.assert:
+        that:
+          - evpn_aws_vpn_bgp_asn is defined
+          - evpn_aws_vpn_tunnels is defined
+          - evpn_aws_vpn_tunnels is sequence
+          - evpn_aws_vpn_tunnels is not string
+          - evpn_aws_vpn_tunnels is not mapping
+          - evpn_aws_vpn_tunnels | length == 2
+          - evpn_aws_vpn_tunnels | reject('mapping') | list | length == 0
+          - evpn_aws_vpn_tunnels | selectattr('outside_ip', 'undefined') | list | length == 0
+          - evpn_aws_vpn_tunnels | selectattr('secret_preshared_key', 'undefined') | list | length == 0
+        fail_msg: Governed AWS VPN requires the complete reviewed two-tunnel handoff in secure inventory variables before preflight.
+      when: evpn_transport_type == 'aws_vpn' and 'onprem' in group_names
+      no_log: true
 
     - name: Require JSON objects with numeric VLAN fields before Collection validation
       ansible.builtin.assert:
@@ -118,10 +157,14 @@
           - >-
             evpn_bgp_max_prefix | default(1000) | int ==
             aap_evpn_survey_max_prefix | int
-          - evpn_wireguard_port | int == aap_evpn_survey_wireguard_port | int
-          - evpn_bgp_asn | int == (aap_evpn_survey_onprem_asn if 'onprem' in group_names else aap_evpn_survey_infra_asn) | int
-          - evpn_wireguard_tunnel_ip == (aap_evpn_survey_onprem_ip if 'onprem' in group_names else aap_evpn_survey_cloud_ip)
-        fail_msg: Enter survey values matching the reviewed host-specific BGP and WireGuard inventory inputs.
+          - evpn_transport_type != 'wireguard' or evpn_wireguard_port | int == aap_evpn_survey_wireguard_port | int
+          - >-
+            evpn_transport_type != 'wireguard' or
+            evpn_bgp_asn | int == (aap_evpn_survey_onprem_asn if 'onprem' in group_names else aap_evpn_survey_infra_asn) | int
+          - >-
+            evpn_transport_type != 'wireguard' or
+            evpn_wireguard_tunnel_ip == (aap_evpn_survey_onprem_ip if 'onprem' in group_names else aap_evpn_survey_cloud_ip)
+        fail_msg: Enter survey values matching reviewed inventory; WireGuard-only questions apply only to WireGuard.
       when:
         - not (evpn_add_stretch | default(false) | bool)
         - hostvars.localhost._aap_evpn_workflow.launch_type | default('') != 'webhook'

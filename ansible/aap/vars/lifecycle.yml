@@ -1,6 +1,6 @@
 ---
 # Native surveys collect flat inputs; the deploy adapter maps them to the existing
-# Collection model. Every answer is required at launch; no deployment values are prefilled.
+# Collection model. The adapter requires transport-specific answers; no values are prefilled.
 # The governed Deploy workflow exposes the same launch contract as its job.
 aap_evpn_deploy_survey:
   name: EVPN deployment parameters
@@ -14,15 +14,17 @@ aap_evpn_deploy_survey:
       min: 2
       max: 16384
     - question_name: On-prem BGP ASN
+      question_description: Required for WireGuard; leave empty for AWS VPN, which uses per-host inventory.
       variable: aap_evpn_survey_onprem_asn
       type: integer
-      required: true
+      required: false
       min: 1
       max: 4294967295
     - question_name: Relay BGP ASN
+      question_description: Required for WireGuard; leave empty for AWS VPN, which uses per-host inventory.
       variable: aap_evpn_survey_infra_asn
       type: integer
-      required: true
+      required: false
       min: 1
       max: 4294967295
     - question_name: Workload BGP ASN
@@ -38,27 +40,30 @@ aap_evpn_deploy_survey:
       min: 1
       max: 4294967295
     - question_name: Transport
-      question_description: WireGuard is the supported end-to-end topology in this integration.
+      question_description: Match the reviewed inventory transport; AWS VPN handoff stays in inventory and credentials.
       variable: aap_evpn_survey_transport
       type: multiplechoice
-      choices: wireguard
+      choices: "wireguard\naws_vpn"
       required: true
     - question_name: On-prem WireGuard IPv4 address/prefix
+      question_description: Required for WireGuard; leave empty for AWS VPN, which uses per-host inventory.
       variable: aap_evpn_survey_onprem_ip
       type: text
-      required: true
+      required: false
       min: 9
       max: 18
     - question_name: Relay WireGuard IPv4 address/prefix
+      question_description: Required for WireGuard; leave empty for AWS VPN, which uses per-host inventory.
       variable: aap_evpn_survey_cloud_ip
       type: text
-      required: true
+      required: false
       min: 9
       max: 18
     - question_name: WireGuard UDP port
+      question_description: Required for WireGuard; leave empty for AWS VPN, which uses per-host inventory.
       variable: aap_evpn_survey_wireguard_port
       type: integer
-      required: true
+      required: false
       min: 1
       max: 65535
 
