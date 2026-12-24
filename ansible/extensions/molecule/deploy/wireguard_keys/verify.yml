@@ -1,0 +1,81 @@
+---
+- name: Verify WireGuard key recovery
+  hosts: onprem:cloud_infra
+  gather_facts: false
+  vars:
+    _wg_cache: "{{ playbook_dir }}/.wg-keys/store"
+    _wg_baseline_file: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/{{ inventory_hostname }}-wireguard.json"
+  tasks:
+    - name: Read WireGuard state
+      ansible.builtin.include_tasks: read_wireguard.yml
+
+    - name: Read the starting WireGuard state
+      ansible.builtin.include_vars:
+        file: "{{ _wg_baseline_file }}"
+        name: _wg_baseline
+      no_log: true
+
+    - name: WireGuard configuration is byte-identical and the service was not restarted
+      ansible.builtin.assert:
+        that:
+          - _wg_state.checksum == _wg_baseline.checksum
+          - _wg_state.service == _wg_baseline.service
+
+    - name: Derive the local public key from the deployed private key
+      ansible.builtin.command: wg pubkey
+      args:
+        stdin: "{{ _wg_state.private }}"
+      register: _wg_public
+      changed_when: false
+      no_log: true
+
+    - name: Check the key cache locations
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        # The role's default for Molecule's inventory directory.
+        - "{{ lookup('ansible.builtin.env', 'MOLECULE_INVENTORY_FILE') | dirname }}/.wg-keys/keys.yml"
+        # Where a host-list inventory would put it: .wg-keys beside playbooks/.
+        - "{{ playbook_dir }}/.wg-keys/keys.yml"
+        - "{{ _wg_cache }}/.gitignore"
+        - "{{ _wg_cache }}"
+      register: _wg_cache_paths
+      delegate_to: localhost
+      run_once: true
+
+    - name: The keys were cached in evpn_wireguard_key_cache_dir, private and git-ignored, and nowhere else
+      vars:
+        _s: "{{ _wg_cache_paths.results | map(attribute='stat') | list }}"
+      ansible.builtin.assert:
+        that:
+          - not _s[0].exists
+          - not _s[1].exists
+          - _s[2].exists
+          - _s[3].mode == '0700'
+      run_once: true
+
+    - name: Read the recreated controller key cache
+      ansible.builtin.include_vars:
+        file: "{{ _wg_cache }}/keys.yml"
+        name: _wg_cached
+      no_log: true
+
+    # Compare under no_log, then assert on the booleans, so a failure names the check without printing a key.
+    - name: Compare the keys with the peer's and the cache
+      vars:
+        _wg_is_relay: "{{ 'cloud_infra' in group_names }}"
+        _wg_peer_group: "{{ 'onprem' if _wg_is_relay else 'cloud_infra' }}"
+        _wg_peer: "{{ groups[_wg_peer_group][0] }}"
+        _wg_cache_prefix: "{{ 'wg_server' if _wg_is_relay else 'wg_client' }}"
+      ansible.builtin.set_fact:
+        _wg_peer_matches: "{{ _wg_state.peer_public == hostvars[_wg_peer]._wg_public.stdout }}"
+        _wg_cache_private_matches: "{{ _wg_cached[_wg_cache_prefix ~ '_private'] == _wg_state.private }}"
+        _wg_cache_public_matches: "{{ _wg_cached[_wg_cache_prefix ~ '_public'] == _wg_public.stdout }}"
+      no_log: true
+
+    - name: WireGuard keys are unchanged, match the peer, and were cached
+      ansible.builtin.assert:
+        that:
+          - _wg_peer_matches
+          - _wg_cache_private_matches
+          - _wg_cache_public_matches

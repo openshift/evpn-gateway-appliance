@@ -1,0 +1,50 @@
+---
+platforms:
+  - name: ega-wgkeys-onprem
+    image: ${EGA_NODE_IMAGE}
+    pre_build_image: true
+    privileged: true
+    systemd: always
+    override_command: false
+    extra_opts: ["--cgroupns=host"]
+    groups: [onprem]
+  - name: ega-wgkeys-relay
+    image: ${EGA_NODE_IMAGE}
+    pre_build_image: true
+    privileged: true
+    systemd: always
+    override_command: false
+    extra_opts: ["--cgroupns=host"]
+    groups: [cloud_infra]
+provisioner:
+  playbooks:
+    prepare: prepare.yml
+    converge: converge.yml
+  inventory:
+    hosts:
+      cloud_workload:
+        hosts:
+          # Inventory-only peer: relay configuration needs an address, not a managed VTEP.
+          workload-peer:
+            evpn_bgp_ip: 10.200.0.1
+    group_vars:
+      all:
+        # Not the role's default: the scenario requires the cache here and nothing at the default location.
+        evpn_wireguard_key_cache_dir: "{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}/.wg-keys/store"
+        evpn_bgp_workload_asn: 65200
+        evpn_transport_type: wireguard
+        evpn_wireguard_port: 51820
+        evpn_stretches:
+          - {vlan: 100, name: production, subnet: 10.42.1.0/24, onprem_gateway: 10.42.1.1}
+    host_vars:
+      ega-wgkeys-onprem:
+        evpn_trunk_interface: trunk0
+        evpn_bgp_ip: 10.44.44.1
+        evpn_wireguard_tunnel_ip: 10.44.44.1/24
+        evpn_bgp_asn: 65044
+      ega-wgkeys-relay:
+        evpn_wireguard_tunnel_ip: 10.44.44.2/24
+        evpn_wireguard_endpoint_ip: 192.0.2.2
+        evpn_bgp_asn: 65100
+        ansible_host: ega-wgkeys-relay
+        evpn_bgp_ip: 10.100.0.1

@@ -34,6 +34,8 @@ provisioner:
         evpn_wireguard_port: 51820
         evpn_stretches:
           - {vlan: 100, name: production, subnet: 10.42.1.0/24, onprem_gateway: 10.42.1.1}
+        # The location prepare.yml fills and verify.yml checks.
+        evpn_wireguard_key_cache_dir: "{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}/../.wg-keys"
     host_vars:
       ega-teardown-onprem:
         evpn_trunk_interface: trunk0

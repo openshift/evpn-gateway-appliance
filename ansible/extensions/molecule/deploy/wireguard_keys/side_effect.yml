@@ -1,0 +1,150 @@
+---
+- name: Capture the deployed WireGuard state
+  hosts: onprem:cloud_infra
+  gather_facts: false
+  tasks:
+    - name: Read WireGuard state
+      ansible.builtin.include_tasks: read_wireguard.yml
+
+    # Molecule runs verify in a separate Ansible process.
+    - name: Save the starting state for verification
+      ansible.builtin.copy:
+        dest: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/{{ inventory_hostname }}-wireguard.json"
+        content: "{{ {'checksum': _wg_state.checksum, 'service': _wg_state.service} | to_json }}"
+        mode: "0600"
+      delegate_to: localhost
+      no_log: true
+
+- name: Simulate a fresh deployment controller
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    _wg_cache: "{{ playbook_dir }}/.wg-keys/store"
+    _wg_default_inventory: "{{ playbook_dir }}/default_cache_inventory"
+    _wg_load_env:
+      ANSIBLE_NOCOLOR: "1"
+      ANSIBLE_STDOUT_CALLBACK: default
+      PATH: "{{ playbook_dir }}/bin:{{ lookup('ansible.builtin.env', 'PATH') }}"
+      EGA_WG_RELAY: "{{ groups['cloud_infra'][0] }}"
+  tasks:
+    - name: Delete the controller key cache directory
+      ansible.builtin.file:
+        path: "{{ _wg_cache }}"
+        state: absent
+
+    - name: Check the controller key cache directory
+      ansible.builtin.stat:
+        path: "{{ _wg_cache }}"
+      register: _wg_cache_stat
+
+    - name: Require the controller key cache to be absent before redeploying
+      ansible.builtin.assert:
+        that: not _wg_cache_stat.stat.exists
+
+    - name: Load the keys with an inventory that has only the relay
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ playbook_dir }}/relay_only_inventory.yml"
+          - -e
+          - "evpn_wireguard_key_cache_dir={{ _wg_cache }}"
+          - "{{ playbook_dir }}/playbooks/load_keys.yml"
+      environment:
+        ANSIBLE_NOCOLOR: "1"
+        ANSIBLE_STDOUT_CALLBACK: default
+        PATH: "{{ playbook_dir }}/bin:{{ lookup('ansible.builtin.env', 'PATH') }}"
+        EGA_WG_RELAY: "{{ groups['cloud_infra'][0] }}"
+      register: _wg_relay_only
+      changed_when: false
+      failed_when: false
+
+    - name: Check for a key cache from the relay-only run
+      ansible.builtin.stat:
+        path: "{{ _wg_cache }}"
+      register: _wg_cache_stat
+
+    - name: Require the relay-only run to refuse a new appliance key
+      ansible.builtin.assert:
+        that:
+          - _wg_relay_only.rc != 0
+          - "'no WireGuard onprem host' in _wg_relay_only.stdout ~ _wg_relay_only.stderr"
+          - not _wg_cache_stat.stat.exists
+
+    - name: Redeploy from the live endpoints
+      ansible.builtin.include_tasks: run_deploy.yml
+
+    # The default location: .wg-keys inside an inventory directory without evpn_wireguard_key_cache_dir.
+    - name: Start the default-location inventory without a key cache
+      ansible.builtin.file:
+        path: "{{ _wg_default_inventory }}/.wg-keys"
+        state: absent
+
+    # A read error, unlike a missing file, must stop key loading before a key is generated or cached.
+    - name: Load the keys while the appliance's wg0.conf cannot be read
+      delegate_to: "{{ groups['onprem'][0] }}"
+      block:
+        - name: Replace the appliance's wg0.conf with a directory
+          ansible.builtin.shell: mv /etc/wireguard/wg0.conf /etc/wireguard/wg0.conf.held && mkdir /etc/wireguard/wg0.conf
+          changed_when: true
+
+        - name: Load the keys with the default cache location
+          ansible.builtin.command:
+            argv: [ansible-playbook, -i, "{{ _wg_default_inventory }}", "{{ playbook_dir }}/playbooks/load_keys.yml"]
+          environment: "{{ _wg_load_env }}"
+          delegate_to: localhost
+          register: _wg_read_error
+          changed_when: false
+          failed_when: false
+      always:
+        - name: Restore the appliance's wg0.conf
+          ansible.builtin.shell: rmdir /etc/wireguard/wg0.conf && mv /etc/wireguard/wg0.conf.held /etc/wireguard/wg0.conf
+          changed_when: true
+
+    - name: Check for a key cache from the run with an unreadable wg0.conf
+      ansible.builtin.stat:
+        path: "{{ _wg_default_inventory }}/.wg-keys/keys.yml"
+      register: _wg_read_error_cache
+
+    - name: Require the read error to fail key loading without a cache
+      ansible.builtin.assert:
+        that:
+          - _wg_read_error.rc != 0
+          - not _wg_read_error_cache.stat.exists
+          # It must stop at the read, before any key is generated or cached.
+          - "'Read the deployed WireGuard configs' in _wg_read_error.stdout"
+          - "'Generate the missing private keys' not in _wg_read_error.stdout"
+          - "'Cache the keys on the controller' not in _wg_read_error.stdout"
+
+    - name: Load the keys from the live endpoints with the default cache location
+      ansible.builtin.command:
+        argv: [ansible-playbook, -i, "{{ _wg_default_inventory }}", "{{ playbook_dir }}/playbooks/load_keys.yml"]
+      environment: "{{ _wg_load_env }}"
+      changed_when: false
+
+    - name: Check the default and configured key caches
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        checksum_algorithm: sha256
+      loop:
+        - "{{ _wg_default_inventory }}/.wg-keys/keys.yml"
+        - "{{ _wg_cache }}/keys.yml"
+        - "{{ _wg_default_inventory }}/.wg-keys"
+        - "{{ _wg_default_inventory }}/.wg-keys/.gitignore"
+        # Where a host-list inventory, or the inventory directory's parent, would put it.
+        - "{{ playbook_dir }}/.wg-keys/keys.yml"
+      register: _wg_default_stat
+
+    # The same live keys give the same cache file, so the checksums compare the keys without printing them.
+    - name: Require the recovered keys in the inventory directory and nowhere else
+      vars:
+        _s: "{{ _wg_default_stat.results | map(attribute='stat') | list }}"
+      ansible.builtin.assert:
+        that:
+          - _s[0].exists
+          - _s[1].exists
+          - _s[0].checksum == _s[1].checksum
+          - _s[2].mode == '0700'
+          - _s[3].exists
+          - not _s[4].exists
