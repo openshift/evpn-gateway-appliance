@@ -51,8 +51,10 @@ twice.
 To use them:
 
 1. Scrape `frr-metrics` with `scheme: https`. The image serves it on `127.0.0.1:7573` with a
-   self-signed certificate, so set `tls_config.insecure_skip_verify: true`; scraping it from
-   another host is not supported yet. Any job name works; keep the scrape-added `job` and `instance` labels
+   self-signed certificate, so set `tls_config.insecure_skip_verify: true`. To scrape it from another
+   host, set `evpn_monitoring_listen_address` and `evpn_monitoring_allowed_sources`
+   ([`evpn_monitoring`](../ansible/roles/evpn_monitoring/README.md#scraping-from-another-host)) and target
+   that address; that scrape is unauthenticated. Any job name works; keep the scrape-added `job` and `instance` labels
    unique per exporter within the Prometheus that evaluates the rules.
 2. Add `rules/frr-alerts.yaml` to Prometheus's `rule_files`. Do not load `tests/`. With the
    Prometheus Operator or OpenShift monitoring, put its `groups` under a `PrometheusRule`'s
@@ -103,8 +105,10 @@ These alerts do not detect:
 and traffic, drops and errors for the appliance's VLAN, VXLAN and WireGuard interfaces.
 The link-state panels also show the appliance's bridge, multihoming bond and optional physical trunk.
 
-The data comes from node-exporter. The bootc image runs it on `127.0.0.1:9100`, so scraping it
-from another host needs the access path from CORENET-7704. `evpn_monitoring` masks or unmasks
+The data comes from node-exporter. The bootc image runs it on `127.0.0.1:9100`; scraping it
+from another host needs `evpn_monitoring_listen_address` and `evpn_monitoring_allowed_sources`
+([`evpn_monitoring`](../ansible/roles/evpn_monitoring/README.md#scraping-from-another-host)); that scrape is
+plain, unauthenticated HTTP. `evpn_monitoring` masks or unmasks
 the image's `node-exporter.service` and skips hosts without that unit.
 
 To use it:

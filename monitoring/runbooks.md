@@ -57,7 +57,8 @@ without a successful scrape the alert clears even though nothing recovered. Turn
 - Check that the appliance is up and reachable from Prometheus.
 - On the appliance: `systemctl status frr-metrics.service` and
   `journalctl -u frr-metrics.service -n 50`; read it locally with
-  `curl -ksS --max-time 10 https://127.0.0.1:7573/metrics` (this alert needs an image with
+  `curl -ksS --max-time 10 https://127.0.0.1:7573/metrics` (use a specific `evpn_monitoring_listen_address` instead
+  when one is set; this alert needs an image with
   metallb/frr-k8s#528; those builds serve HTTPS).
 - A scrape slower than `scrape_timeout` also fails: compare `scrape_duration_seconds` with it.
   Scrape time grows by about 20ms per VRF (about 4s at 200 VRFs), so size `scrape_timeout` for

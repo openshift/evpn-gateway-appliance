@@ -9,9 +9,162 @@
   ansible.builtin.set_fact:
     _evpn_monitoring_units:
       - unit: frr-metrics.service
+        port: 7573
+        scheme: https
         wanted: "{{ evpn_monitoring_frr_exporter | default(true) | bool }}"
       - unit: node-exporter.service
+        port: 9100
+        scheme: http
         wanted: "{{ evpn_monitoring_node_exporter | default(true) | bool }}"
+
+# The exporters serve without authentication (frr-metrics runs --disable-metrics-auth: its own
+# authentication needs a Kubernetes API), so the only access control off loopback is the source
+# firewall below. A non-loopback address without allowed_sources is refused, not served open.
+- name: Read the scrape address and sources
+  ansible.builtin.set_fact:
+    _evpn_monitoring_listen: "{{ evpn_monitoring_listen_address | default('127.0.0.1') }}"
+    _evpn_monitoring_sources: "{{ evpn_monitoring_allowed_sources | default([]) }}"
+
+# An octet is 0-255 without a leading zero (nft reads 010 as octal), and a prefix is 1-32 (no 0.0.0.0/0).
+- name: Check the scrape address and sources
+  vars:
+    _evpn_monitoring_octet: '(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+  ansible.builtin.assert:
+    that:
+      - _evpn_monitoring_listen is string
+      - _evpn_monitoring_listen is match('^(' ~ _evpn_monitoring_octet ~ '\\.){3}' ~ _evpn_monitoring_octet ~ '\\Z')
+      - _evpn_monitoring_sources is sequence
+      - _evpn_monitoring_sources is not string
+      - _evpn_monitoring_sources is not mapping
+      - >-
+        _evpn_monitoring_sources | reject('match', '^(' ~ _evpn_monitoring_octet ~ '\\.){3}' ~ _evpn_monitoring_octet ~
+        '(/(3[0-2]|[12][0-9]|[1-9]))?\\Z') | list | length == 0
+    fail_msg: >-
+      evpn_monitoring_listen_address must be an IPv4 address (default 127.0.0.1) and evpn_monitoring_allowed_sources a list
+      of IPv4 addresses or CIDRs (/1 to /32), none with a leading zero.
+    quiet: true
+
+- name: Check a listen address other than 127.0.0.1 has sources
+  ansible.builtin.assert:
+    that: _evpn_monitoring_listen == '127.0.0.1' or _evpn_monitoring_sources | length > 0
+    fail_msg: >-
+      evpn_monitoring_listen_address {{ _evpn_monitoring_listen }} needs at least one allowed source in
+      evpn_monitoring_allowed_sources: the exporters have no authentication of their own.
+    quiet: true
+
+# Only a host with an exporter unit gets the address or the firewall, and only while an exporter runs.
+- name: Set whether the exporters leave loopback
+  ansible.builtin.set_fact:
+    _evpn_monitoring_has_units: >-
+      {{ _evpn_monitoring_units | map(attribute='unit') | select('in', ansible_facts.services) | list | length > 0 }}
+    _evpn_monitoring_exposed: >-
+      {{ _evpn_monitoring_listen != '127.0.0.1' and
+         (_evpn_monitoring_units | selectattr('wanted') | map(attribute='unit') | select('in', ansible_facts.services) | list | length > 0) }}
+    # The host's own address is reached over lo, which the firewall accepts.
+    _evpn_monitoring_probe_host: "{{ (_evpn_monitoring_listen == '0.0.0.0') | ternary('127.0.0.1', _evpn_monitoring_listen) }}"
+
+- name: Read the firewall unit
+  ansible.builtin.stat:
+    path: /etc/systemd/system/ega-metrics-firewall.service
+  register: _evpn_monitoring_firewall_unit
+
+- name: Read the host's IPv4 addresses
+  ansible.builtin.command: ip -4 -o addr show
+  register: _evpn_monitoring_host_addresses
+  changed_when: false
+  check_mode: false
+  when:
+    - _evpn_monitoring_exposed | bool
+    - _evpn_monitoring_listen != '0.0.0.0'
+
+- name: Check the host owns the listen address
+  ansible.builtin.assert:
+    that: _evpn_monitoring_host_addresses.stdout_lines | select('search', ' inet ' ~ (_evpn_monitoring_listen | regex_escape) ~ '/') | list | length > 0
+    fail_msg: "evpn_monitoring_listen_address {{ _evpn_monitoring_listen }} is not an address of this host, so the exporters could not bind it."
+    quiet: true
+  when:
+    - _evpn_monitoring_exposed | bool
+    - _evpn_monitoring_listen != '0.0.0.0'
+
+- name: Install the source firewall for the exporters' ports
+  when: _evpn_monitoring_exposed | bool
+  block:
+    - name: Create /etc/ega
+      ansible.builtin.file:
+        path: /etc/ega
+        state: directory
+        mode: "0755"
+
+    - name: Write the nftables rules
+      ansible.builtin.template:
+        src: ega-metrics-firewall.nft.j2
+        dest: /etc/ega/metrics-firewall.nft
+        mode: "0644"
+        validate: /usr/sbin/nft -c -f %s
+      register: _evpn_monitoring_firewall_rules
+
+    - name: Write the firewall unit
+      ansible.builtin.template:
+        src: ega-metrics-firewall.service.j2
+        dest: /etc/systemd/system/ega-metrics-firewall.service
+        mode: "0644"
+      register: _evpn_monitoring_firewall_service
+
+    - name: Enable the firewall at boot and start it
+      ansible.builtin.systemd_service:
+        name: ega-metrics-firewall.service
+        daemon_reload: "{{ _evpn_monitoring_firewall_service is changed }}"
+        enabled: true
+        state: started
+      when: not ansible_check_mode
+
+    # Every run, so rules the file no longer matches (an interrupted earlier run) are replaced. nft -f swaps
+    # the table in one transaction, so a revoked source never keeps access and an allowed one never loses it.
+    - name: Load the rules
+      ansible.builtin.command: /usr/sbin/nft -f /etc/ega/metrics-firewall.nft
+      changed_when: _evpn_monitoring_firewall_rules is changed
+      when: not ansible_check_mode
+
+- name: Drop the firewall when the exporters are on loopback
+  when:
+    - not (_evpn_monitoring_exposed | bool)
+    - _evpn_monitoring_firewall_unit.stat.exists
+  block:
+    - name: Stop and disable the firewall unit
+      ansible.builtin.systemd_service:
+        name: ega-metrics-firewall.service
+        enabled: false
+        state: stopped
+
+    - name: Remove the firewall unit
+      ansible.builtin.file:
+        path: /etc/systemd/system/ega-metrics-firewall.service
+        state: absent
+
+# Apart from the unit, so an interrupted install that left only the rules file is cleaned up too.
+- name: Remove the rules file when the exporters are on loopback
+  ansible.builtin.file:
+    path: /etc/ega/metrics-firewall.nft
+    state: absent
+  when: not (_evpn_monitoring_exposed | bool)
+
+# The drop-ins carry the address, so the units keep loopback when none exists.
+- name: Start a list of the units to restart
+  ansible.builtin.set_fact:
+    _evpn_monitoring_restart: []
+
+- name: Set the exporters' scrape address
+  ansible.builtin.include_tasks: listen.yml
+  loop: "{{ _evpn_monitoring_units }}"
+  loop_control:
+    loop_var: _evpn_monitoring_unit
+    label: "{{ _evpn_monitoring_unit.unit }}"
+  when: _evpn_monitoring_unit.unit in ansible_facts.services
+
+- name: Reload systemd for the drop-ins and the firewall unit
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: _evpn_monitoring_has_units | bool
 
 # Stop before masking: a masked unit loses its SuccessExitStatus, so stopping it then leaves it failed.
 - name: Stop the exporter units that are off
@@ -35,6 +188,19 @@
     label: "{{ item.unit }}"
   when: item.unit in ansible_facts.services
 
+# A unit that was off or masked has just started with the new address; one already running restarts when its
+# drop-in changed or its listener is on another address (an earlier run may have stopped before the restart).
+- name: Restart the exporters whose scrape address changed
+  ansible.builtin.systemd_service:
+    name: "{{ item.unit }}"
+    state: restarted
+  loop: "{{ _evpn_monitoring_units }}"
+  loop_control:
+    label: "{{ item.unit }}"
+  when:
+    - item.unit in _evpn_monitoring_restart
+    - item.wanted | bool
+
 # Per-neighbor series need a configured peer, so don't wait for them. On images with
 # metallb/frr-k8s#528, the BGP collector's scrape_success at 0 means a vtysh read or parse failed.
 - name: Wait for frr-metrics to answer
@@ -45,8 +211,8 @@
   block:
     - name: Read frr-metrics
       ansible.builtin.uri:
-        url: https://127.0.0.1:7573/metrics
-        # Self-signed on loopback; the exporter generates its certificate at start.
+        url: "https://{{ _evpn_monitoring_probe_host }}:7573/metrics"
+        # Self-signed; the exporter generates its certificate at start.
         validate_certs: false
         return_content: true
         timeout: 10
@@ -60,6 +226,20 @@
     - name: Report that frr-metrics did not answer
       ansible.builtin.fail:
         msg: >-
-          frr-metrics did not serve metrics on https://127.0.0.1:7573. It needs an FRR payload
+          frr-metrics did not serve metrics on https://{{ _evpn_monitoring_probe_host }}:7573. It needs an FRR payload
           whose frr-metrics has --disable-metrics-auth (openshift/frr#149); check
           journalctl -u frr-metrics.
+
+# A listen address the host lacks leaves node-exporter restarting, so check it answers too.
+- name: Wait for node-exporter to answer
+  ansible.builtin.uri:
+    url: "http://{{ _evpn_monitoring_probe_host }}:9100/metrics"
+    timeout: 10
+  register: _evpn_monitoring_node_metrics
+  until: _evpn_monitoring_node_metrics.status == 200
+  retries: 12
+  delay: 5
+  when:
+    - evpn_monitoring_node_exporter | default(true) | bool
+    - "'node-exporter.service' in ansible_facts.services"
+    - not ansible_check_mode

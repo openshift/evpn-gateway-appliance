@@ -1,0 +1,48 @@
+---
+# One exporter unit (_evpn_monitoring_unit): write or remove its scrape-address drop-in and note in
+# _evpn_monitoring_restart that the unit needs a restart to pick the change up.
+- name: Remove the scrape-address drop-in
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ _evpn_monitoring_unit.unit }}.d/10-ega-listen.conf"
+    state: absent
+  register: _evpn_monitoring_dropin_removed
+  when: not (_evpn_monitoring_exposed | bool)
+
+- name: Install the scrape-address drop-in
+  when: _evpn_monitoring_exposed | bool
+  block:
+    - name: Create the drop-in directory
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ _evpn_monitoring_unit.unit }}.d"
+        state: directory
+        mode: "0755"
+
+    - name: Write the drop-in
+      ansible.builtin.template:
+        src: listen.conf.j2
+        dest: "/etc/systemd/system/{{ _evpn_monitoring_unit.unit }}.d/10-ega-listen.conf"
+        mode: "0644"
+      register: _evpn_monitoring_dropin_written
+
+- name: Note the unit for a restart
+  ansible.builtin.set_fact:
+    _evpn_monitoring_restart: "{{ _evpn_monitoring_restart + [_evpn_monitoring_unit.unit] }}"
+  when: (_evpn_monitoring_dropin_written is changed) or (_evpn_monitoring_dropin_removed is changed)
+
+# The drop-in can already be right while the process still listens on the old address, when an earlier run
+# stopped before the restart; a unit that does not listen is off or about to be started.
+- name: Read where the exporter listens
+  ansible.builtin.command: "ss -Hltn 'sport = :{{ _evpn_monitoring_unit.port }}'"
+  register: _evpn_monitoring_listeners
+  changed_when: false
+  check_mode: false
+
+- name: Note the unit for a restart when it listens on another address
+  vars:
+    _evpn_monitoring_want: >-
+      {{ (_evpn_monitoring_listen == '0.0.0.0') | ternary('(\*|0\.0\.0\.0|\[::\])', _evpn_monitoring_listen | regex_escape) }}
+  ansible.builtin.set_fact:
+    _evpn_monitoring_restart: "{{ _evpn_monitoring_restart + [_evpn_monitoring_unit.unit] }}"
+  when:
+    - _evpn_monitoring_listeners.stdout_lines | length > 0
+    - _evpn_monitoring_listeners.stdout_lines | reject('search', ' ' ~ _evpn_monitoring_want ~ ':' ~ _evpn_monitoring_unit.port ~ ' ') | list | length > 0

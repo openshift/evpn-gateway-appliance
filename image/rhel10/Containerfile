@@ -36,6 +36,7 @@ RUN dnf install -y \
     bind-utils \
     python3 \
     iproute \
+    nftables \
     nmstate \
     podman \
     skopeo \

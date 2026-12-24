@@ -25,7 +25,7 @@ as `container_t`. It joins FRR's IPC namespace (`--ipc=container:frr`), so podma
 SELinux label, whose random MCS level FRR's `:Z` mounts carry, and it can reach FRR's
 configuration and vtysh sockets; other confined containers get their own levels and cannot.
 It reads FRR through the vtysh sockets, so it can change daemon configuration; CORENET-7704
-reviews its privileges and access path.
+reviews its privileges, and CORENET-7751 covers the endpoint binding and access path.
 
 ## Proposed units, ownership and e2e checks
 

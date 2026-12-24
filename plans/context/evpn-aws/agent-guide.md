@@ -40,8 +40,8 @@ open the section a spec links to and recheck it.
   7504's metric meanings were approved in review 2026-11-25 (Networking; PM approval not recorded); the 7501 and 7505 corrections remain open. A review also redirected 7499's collection name
   (decision 5, owner pending); live 7499 now matches `network.evpn_gateway`
   (2026-11-02). 7504 explicitly requires EVPN metrics in the frr-k8s binary, so another
-  EVPN source needs amended criteria. Coordinate endpoint/privilege
-  changes with CORENET-7704. Surface conflicts; do not silently override Jira.
+  EVPN source needs amended criteria. Coordinate privilege
+  changes with CORENET-7704 and endpoint binding/access changes with CORENET-7751. Surface conflicts; do not silently override Jira.
 - **Implementation facts** carry a repository, revision and path; recheck them, and remember
   that merged is not deployed. Link GitHub evidence by commit SHA with the version in prose;
   the pin checker skips tags ([limits](ci-source.md#where-things-stand)).
