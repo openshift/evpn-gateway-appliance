@@ -7,6 +7,8 @@ all:
     ansible_ssh_executable: /bin/false
     evpn_bgp_workload_asn: 65200
     evpn_transport_type: "{{ _transport | default('direct-connect') }}"
+    evpn_direct_connect_next_hop: 10.99.0.1
+    evpn_direct_connect_health_check: false
     _valid_stretches:
       - {vlan: 100, name: production, subnet: 10.42.1.0/24, onprem_gateway: 10.42.1.1}
     evpn_stretches: "{{ _valid_stretches }}"

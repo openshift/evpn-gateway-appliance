@@ -26,14 +26,15 @@ Define one relay or a routed relay pair in `cloud_infra`.
 
 ## Preflight checks
 
-Use `tasks_from: preflight` to run the existing multihoming uplink checks without
+Use `tasks_from: preflight` to run the appliance uplink checks without
 changing host configuration. It shares `main`'s complete argument specification
 (required fields, types and choices), but does not run the semantic assertions in
 `validate`. Run `tasks_from: validate` separately for those checks.
 For a pair of appliances, IPsec selects its reserved `ipsec1` and `ipsec2` interfaces;
-other transports query the appliance's route to the EVPN peer from `evpn_bgp_ip`
-and require an uplink distinct from the physical access port. A single appliance
-has no uplink checks.
+WireGuard queries the appliance's route to the EVPN peer from `evpn_bgp_ip`
+and requires an uplink distinct from the physical access port. Direct Connect checks
+the connected next hop, minimum 1550-byte uplink MTU and routes within the VPC CIDRs
+for single appliances and pairs.
 
 `playbooks/preflight.yml` calls this entry point only for selected appliances,
 after importing `validate_inventory.yml` and running the shared transport checks,
@@ -121,11 +122,10 @@ Use `tasks_from: health_check` to check an already configured appliance
 without running deployment tasks. It checks the FRR container, a remote
 VTEP for each stretch's VNI (`10000 + vlan`) when
 `evpn_health_check_workload` is true (default false), and transport health: the relay
-BGP session for non-IPsec transports, plus
-WireGuard handshake presence when selected. With two appliances, it also
-requires the local Ethernet Segment to be operationally up. It does not ping workloads.
+BGP session and handshake when WireGuard is selected. With two appliances, it also
+requires the local Ethernet Segment to be operationally up.
 
-For WireGuard and IPsec, it reports loss and average RTT over 20 pings from
+For all transports, it reports loss and average RTT over 20 pings from
 `evpn_bgp_ip` to each `cloud_workload` peer's `evpn_bgp_ip`, and keeps the results
 under `evpn_health_check_baseline` in the run's statistics (`set_stats`, AAP job
 artifacts), keyed by appliance and VTEP. Total loss to any peer, or no peer to measure,
@@ -140,6 +140,12 @@ underlay BGP peers. `evpn_aws_vpn_health_check` (default true for
 using its AWS credentials. Set it false only in emulation; no AWS credentials
 are copied to the appliance.
 
+For `evpn_transport_type: direct-connect`, it also sends unfragmented 1550-byte pings to
+every workload VTEP from `evpn_bgp_ip`. `evpn_direct_connect_health_check`
+(default true for Direct Connect) runs the AWS role's read-only
+[`dx_status`](../evpn_aws_infra/README.md#read-only-direct-connect-checks-tasks_from-dx_status)
+on the controller. Set it false only in emulation.
+
 Health checks share the complete `main` argument spec: supply the normal
 appliance deployment inputs, including `evpn_trunk_interface`, `evpn_bgp_ip`,
 `evpn_bgp_asn`, `evpn_bgp_workload_asn`, `evpn_transport_type`, and `evpn_stretches`, even where the
@@ -149,14 +155,55 @@ checks consume only a subset. See the `health_check` entry in
 The public `network.evpn_gateway.health_check` playbook runs these checks
 against `onprem` and the relay checks against `cloud_infra`.
 
+## AWS Direct Connect (`evpn_transport_type: direct-connect`)
+
+Not yet qualified on a real circuit. The customer's network
+carries the underlay: a customer router terminates the transit VIF's BGP session
+(AWS requires MD5, which FIPS-mode kernels disable), routes each appliance's
+`evpn_bgp_ip/32` to the appliance and advertises it over the VIF; every hop
+from the appliance to the VIF carries 1550-byte packets unfragmented. Set
+`evpn_direct_connect_next_hop` to that router's address on the appliance's uplink: FRR routes
+`evpn_aws_infra_vpc_cidr` and `evpn_aws_workload_vpc_cidr` to it, naming the uplink that reaches
+it; when the uplink loses carrier, FRR withdraws them and, as for IPsec, policy rules
+drop VPC traffic rather than let it take another route (with carrier but no address, such
+as after its NetworkManager connection goes down, the traffic is lost on the uplink). Add no
+other routes or policy routing for those CIDRs (kernel, NetworkManager or
+another daemon); the preflight refuses any route in the main table that FRR did
+not install, so run `teardown.yml` before switching from another transport. As
+for IPsec, a change to a VPC CIDR or `evpn_bgp_ip`
+also needs `teardown.yml` first, since nmstate keeps the old policy rules, and a
+prefix change needs AWS reprovisioning too. The role does not configure the
+uplink, which must not be `evpn_trunk_interface`: give it an address on
+`evpn_direct_connect_next_hop`'s subnet, outside the appliance VTEP addresses and the VPC CIDRs, and
+an MTU of at least 1550. The role resolves the directly connected `evpn_direct_connect_next_hop`
+to select the same uplink before and after deployment, for both Ethernet Segment
+tracking and FRR static routes. No bootstrap route to the relay is needed; the VTEP
+source is added later on the dummy interface. DX multihoming tracks that interface's
+link state; a remote circuit or router failure with local carrier up does not protodown
+the access side. EVPN BFD detects peer loss but does not change uplink state. It sets `net.ipv4.conf.all.arp_announce` to 2, so
+ARP requests on the uplink carry the uplink's address rather than the VTEP's
+(teardown or another transport restores the host's own value). The key is host-wide
+because a per-device one would not follow a renamed or replaced uplink. It
+configures no tunnel and no underlay BGP. As with
+IPsec, nmstate owns `ega-vtep` (`evpn_bgp_ip/32`), and the EVPN neighbor is
+each relay's `evpn_bgp_ip`, with source `evpn_bgp_ip` and only the `l2vpn
+evpn` address family; both ends use `ebgp-multihop 255`, since the customer's
+routed path has an unknown hop count. `evpn_wireguard_tunnel_ip` and `evpn_wireguard_port` are
+not used. One appliance is supported by the transport implementation; the emulated
+multihoming lane also exercises a pair with distinct `evpn_bgp_ip` and `evpn_bgp_asn` values,
+each with its own `evpn_direct_connect_next_hop`. Active-active forwarding
+on a real DX circuit remains unqualified. AWS provisioning and telemetry
+refuse a pair; the emulated lane sets `evpn_direct_connect_health_check: false`. VXLAN and
+the EVPN BGP session cross the customer network and the circuit unencrypted and
+unauthenticated. MACsec on the customer's dedicated connection covers only
+the cross-connect, not the appliance's link to the router; for encryption between
+the appliance and the TGW, use the IPsec transport.
+
 ## Known limitations (tracked, not fixed by this role)
 
 - The on-prem networking (nmstate, `tasks/nm_networking.yml`) is exercised by
   the Molecule lane against a veth stand-in trunk; it is not yet validated
   against actual hardware or a real tagged customer trunk (source-audit.md).
-- This role configures WireGuard and IPsec endpoints; `direct-connect` uses an
-  externally configured routed underlay. Its transport preflight is deferred;
-  only the common health checks run until Direct Connect support is added.
 - WireGuard and EVPN have no inbound/outbound route policy beyond a
   defensive EVPN `maximum-prefix`; IPsec underlay IPv4 has the VPC/VTEP prefix
   lists described above. See the comment at the top of
@@ -225,9 +272,11 @@ yielding ESI `03:02:65:67:61:00:01:00:00:01`. The anycast SVI MAC is
 `02:00:5e:00:00:01`. FRR breaks DF ties using the VTEP address.
 
 Use direct-connect with a unique `evpn_bgp_ip` and `evpn_bgp_asn` on
-each host. For multihoming, the role checks the route to every relay from the
-appliance's BGP address and tracks every distinct uplink in FRR. Each route must
-use an interface other than loopback or the access port.
+each host. The role selects the DX uplink from the directly connected `evpn_direct_connect_next_hop`.
+WireGuard keeps its route lookup from `evpn_bgp_ip` to every `cloud_infra` relay, as before.
+Each selected uplink must be an interface other than loopback or the access port. The role
+tracks the selected interface's state, not handshake age, so loss of the remote peer
+with that interface up does not protodown the access side.
 The relay derives the appliance neighbors from inventory and enables BFD.
 
 For relay HA, place both relays in `cloud_infra` and use the same routed

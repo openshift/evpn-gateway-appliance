@@ -110,8 +110,12 @@ ip6tables -C FORWARD -j DOCKER-USER 2>/dev/null || ip6tables -I FORWARD -j DOCKE
 # Mark the network as this run's, so teardown removes only what it created.
 # The bridge must exist before the clab topology's host-side veth is enslaved
 # to it after the deploy.
+# A scenario whose workload VTEPs sit behind a Direct Connect path in `safe` mode sets
+# EGA_KIND_NETWORK_MTU, as an AWS VPC (MTU 9001) would: the health check sends 1550-byte
+# unfragmented pings to the kind nodes. ovn-kubernetes keeps its own pod MTU (1400).
 podman network create --driver bridge --interface-name "$kind_bridge" \
 	--subnet "$kind_prefix" --gateway 10.89.0.1 \
+	${EGA_KIND_NETWORK_MTU:+--opt "mtu=${EGA_KIND_NETWORK_MTU}"} \
 	--ip-range 10.89.0.128/25 "$network"
 touch "${work_dir}/kind-network"
 
@@ -217,6 +221,26 @@ while IFS= read -r obj; do
 	[ -n "$obj" ] || continue
 	rollout ovn-kubernetes "$obj" 600s
 done <<< "$ovn_objects"
+
+# ovnkube moves each node's address from eth0 to its gateway bridge breth0, which OVS
+# leaves at 1500 whatever eth0 carries; OpenShift's br-ex follows the NIC. Match it,
+# so the node VTEPs answer the 1550-byte Direct Connect health check. Set once: a run's
+# nodes are fixed, and the setting lives in each node's OVS database.
+if [ -n "${EGA_KIND_NETWORK_MTU:-}" ]; then
+	echo ">> gateway bridge MTU ${EGA_KIND_NETWORK_MTU}"
+	ovs_pods="$(kubectl --kubeconfig "$kubeconfig" -n ovn-kubernetes get pods -l name=ovs-node -o name)"
+	[ -n "$ovs_pods" ] || { echo "setup-cluster: no ovs-node pods" >&2; exit 1; }
+	while IFS= read -r pod; do
+		kubectl --kubeconfig "$kubeconfig" -n ovn-kubernetes exec "$pod" -c ovs-daemons -- \
+			ovs-vsctl --timeout=30 set interface breth0 "mtu_request=${EGA_KIND_NETWORK_MTU}"
+	done <<< "$ovs_pods"
+	while IFS= read -r node; do
+		[ -n "$node" ] || continue
+		mtu="$(podman exec "$node" cat /sys/class/net/breth0/mtu)"
+		[ "$mtu" = "$EGA_KIND_NETWORK_MTU" ] ||
+			{ echo "setup-cluster: ${node} breth0 MTU is ${mtu}, not ${EGA_KIND_NETWORK_MTU}" >&2; exit 1; }
+	done <<< "$nodes"
+fi
 
 echo ">> frr-k8s ready"
 rollout frr-k8s-system deployment/frr-k8s-statuscleaner 180s

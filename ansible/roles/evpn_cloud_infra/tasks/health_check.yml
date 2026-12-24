@@ -25,9 +25,9 @@
 
 # One snapshot per summary; the checks below assert against it. Poll until
 # every required peer converges; a failed poll is just "not ready" — the
-# asserts report which peers are missing. With IPsec the on-prem peers are
-# EVPN-only, so they are not in the IPv4 unicast summary. Workload peers join
-# both polls only in strict mode (evpn_health_check_workload).
+# asserts report which peers are missing. Only WireGuard's on-prem peers are in
+# the IPv4 unicast summary; the others are EVPN-only. Workload peers join both
+# polls only in strict mode (evpn_health_check_workload).
 - name: "HEALTH [infra]: BGP sessions are Established"
   vars:
     _evpn_cloud_infra_health_peers: >-
@@ -100,3 +100,30 @@
   register: _evpn_cloud_infra_health_vxlan_ifaces
   changed_when: false
   failed_when: _evpn_cloud_infra_health_vxlan_ifaces.rc != 0 or _evpn_cloud_infra_health_vxlan_ifaces.stdout_lines | length > 0
+
+# The appliance's ping (health_check_dx.yml) proves only the on-prem to cloud direction, since echo
+# replies leave with DF clear. Probe the cloud to on-prem direction from the relay, through the same
+# TGW and circuit as the workload's VXLAN: 1522 bytes of ICMP payload + 28 bytes of headers.
+# Wait for the first reply, then require one fresh batch with no loss, as on the appliance (health_check_dx.yml).
+- name: "HEALTH [infra]: Wait for the Direct Connect return path"
+  ansible.builtin.command: ping -c 1 -W 2 -I {{ evpn_bgp_ip }} -M do -s 1522 {{ item }}
+  loop: "{{ _evpn_cloud_infra_onprem_peers | map(attribute='ip') | unique | list }}"
+  changed_when: false
+  check_mode: false
+  register: _evpn_cloud_infra_health_dx_return_wait
+  until: _evpn_cloud_infra_health_dx_return_wait.rc == 0
+  retries: 6
+  delay: 5
+  when: evpn_transport_type == 'direct-connect'
+
+- name: "HEALTH [infra]: Direct Connect return path carries 1550-byte packets"
+  ansible.builtin.command: ping -c 3 -W 2 -I {{ evpn_bgp_ip }} -M do -s 1522 {{ item }}
+  loop: "{{ _evpn_cloud_infra_onprem_peers | map(attribute='ip') | unique | list }}"
+  # Every reply, as on the appliance (health_check_dx.yml).
+  environment:
+    LC_ALL: C
+  changed_when: false
+  check_mode: false
+  register: _evpn_cloud_infra_health_dx_return_ping
+  failed_when: _evpn_cloud_infra_health_dx_return_ping.rc != 0 or ' 0% packet loss' not in _evpn_cloud_infra_health_dx_return_ping.stdout
+  when: evpn_transport_type == 'direct-connect'

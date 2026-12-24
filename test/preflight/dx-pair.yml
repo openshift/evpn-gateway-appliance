@@ -1,0 +1,30 @@
+---
+# Controller-only DX inventory checks, including under --limit relay; no target is contacted.
+all:
+  vars:
+    ansible_connection: local
+    evpn_transport_type: direct-connect
+    evpn_transport_mtu_mode: safe
+    evpn_preflight_workload_mtu: 1500
+    evpn_direct_connect_health_check: false
+    evpn_bgp_workload_asn: 65200
+    evpn_trunk_interface: eth1
+    evpn_stretches: []
+  children:
+    cloud_infra:
+      hosts:
+        relay:
+          evpn_bgp_ip: 10.100.0.1
+          evpn_bgp_asn: 65100
+          evpn_wireguard_tunnel_ip: 10.44.44.2/24
+          evpn_wireguard_endpoint_ip: 198.51.100.20
+    onprem:
+      hosts:
+        appliance-a:
+          evpn_bgp_ip: 10.44.44.1
+          evpn_bgp_asn: 65044
+          evpn_direct_connect_next_hop: 10.99.0.1
+        appliance-b:
+          evpn_bgp_ip: "{{ second_vtep | default('10.44.44.5') }}"
+          evpn_bgp_asn: 65045
+          evpn_direct_connect_next_hop: "{{ second_next_hop | default('10.99.0.5') }}"

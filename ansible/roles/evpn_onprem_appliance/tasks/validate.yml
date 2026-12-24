@@ -219,6 +219,24 @@
     that: "evpn_wireguard_port | int >= 1 and evpn_wireguard_port | int <= 65535"
     fail_msg: "evpn_wireguard_port must be a UDP port between 1 and 65535 (got {{ evpn_wireguard_port }})."
 
+- name: Require the Direct Connect next hop
+  when: evpn_transport_type == 'direct-connect'
+  ansible.builtin.assert:
+    that: evpn_direct_connect_next_hop is defined
+    fail_msg: Direct Connect requires evpn_direct_connect_next_hop.
+
+# The preflight checks evpn_direct_connect_next_hop against the networks and the uplink; this keeps a direct role call from
+# changing networking before its route lookup fails.
+- name: Require a plain IPv4 Direct Connect next hop
+  when: evpn_transport_type == 'direct-connect'
+  ansible.builtin.assert:
+    that:
+      - evpn_direct_connect_next_hop | ansible.utils.ipv4('address') is truthy
+      - (evpn_direct_connect_next_hop | ansible.utils.ipv4('address')) == evpn_direct_connect_next_hop
+    fail_msg: >-
+      evpn_direct_connect_next_hop must be a plain IPv4 address (got {{ evpn_direct_connect_next_hop | to_json }}): it is the customer
+      router on the appliance's uplink.
+
 - name: Limit on-prem inventory to one appliance pair
   ansible.builtin.assert:
     that: groups.get('onprem', []) | length <= 2

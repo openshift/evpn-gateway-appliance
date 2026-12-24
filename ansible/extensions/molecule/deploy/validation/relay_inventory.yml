@@ -13,6 +13,7 @@ all:
           evpn_bgp_ip: 10.44.44.1
           evpn_bgp_asn: 65044
           evpn_trunk_interface: eth1
+          evpn_direct_connect_next_hop: 10.99.0.1
           evpn_wireguard_tunnel_ip: 10.44.44.1/24
           evpn_aws_vpn_customer_gateway_ip: 198.51.100.10
           evpn_aws_vpn_tunnels:

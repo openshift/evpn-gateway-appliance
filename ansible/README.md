@@ -2,8 +2,9 @@
 
 Deploys and configures the EVPN Gateway Appliance (EGA) fabric: the on-prem
 appliance, the AWS infra/workload relays, and the BGP EVPN sessions
-connecting them, using FRR over WireGuard (development/test only) or an AWS
-Site-to-Site IPsec VPN with on-prem Libreswan (`evpn_transport_type: aws_vpn`, not yet qualified).
+connecting them, using FRR over WireGuard (development/test only), an AWS
+Site-to-Site IPsec VPN with on-prem Libreswan (`evpn_transport_type: aws_vpn`, not yet qualified)
+or the customer's AWS Direct Connect (`evpn_transport_type: direct-connect`, not yet qualified).
 
 Collection FQCN: `network.evpn_gateway`.
 
@@ -73,7 +74,7 @@ The machine running these playbooks needs:
   containers.podman, kubernetes.core.
 - **Python** — 3.12 is the current CI-tested controller baseline. A supported
   ansible-core/Python/AAP matrix remains to be defined. Install `boto3`/`botocore`
-  for the amazon.aws modules, `awscli` for `evpn_aws_infra`'s `aws ec2` calls and
+  for the amazon.aws modules, `awscli` for `evpn_aws_infra`'s AWS CLI calls and
   `netaddr` for the ansible.utils IP filters: `pip install -r requirements.txt`.
 - **System** — `wireguard-tools` (the WireGuard key pair is generated on the
   control node); see `bindep.txt`.
@@ -85,6 +86,8 @@ The machine running these playbooks needs:
   controller account's credential provider chain.
   IPsec deploy/health checks also need AWS read access unless the handoff is supplied and telemetry disabled;
   see [VPN handoff and status](roles/evpn_aws_infra/README.md#read-only-vpn-handoff-tasks_from-vpn_handoff).
+  Direct Connect deploy/health checks need AWS read access unless `evpn_direct_connect_health_check` is false;
+  see [Direct Connect checks](roles/evpn_aws_infra/README.md#read-only-direct-connect-checks-tasks_from-dx_status).
 - **SSH** — the EC2 key pair named by `evpn_aws_ssh_key_name` must exist in AWS, with
   its private key available to your environment (e.g. loaded into ssh-agent).
 - **Kubernetes** — a kubeconfig on the controller, plus
@@ -138,6 +141,14 @@ list each appliance under `onprem` in `inventory/hosts.yml`.
 Keep per-host settings in `inventory/host_vars/<host>.yml`; provisioning preserves only
 `ansible_host`, `ansible_connection` and `evpn_trunk_interface`.
 `ansible_host` is management only; WireGuard uses an explicit relay `evpn_wireguard_endpoint_ip`.
+
+For Direct Connect, list the appliance under `onprem` in `inventory/hosts.yml` (other host settings, including
+`evpn_direct_connect_next_hop`, in `host_vars/`), and set `evpn_transport_type: direct-connect`,
+`evpn_transport_mtu_mode: safe`, `evpn_direct_connect_gateway_id` and `evpn_preflight_workload_mtu` in
+`group_vars/all.yml`, before provisioning. Direct Connect supports one appliance;
+the appliance and customer-router requirements are in the [`evpn_onprem_appliance`
+README](roles/evpn_onprem_appliance/README.md#aws-direct-connect-evpn_transport_type-direct-connect). To tear down, run
+`teardown.yml` before `teardown-aws.yml`.
 
 ## Teardown
 
@@ -193,12 +204,16 @@ input contract.
 See the [relay](roles/evpn_cloud_infra/README.md#health-checks) and
 [appliance](roles/evpn_onprem_appliance/README.md#health-checks) requirements.
 Production checks cover FRR, BGP/EVPN and conditional WireGuard or IPsec state.
-For WireGuard and IPsec, appliances also record loss and average RTT over 20 pings
+Direct Connect also checks the 1550-byte path in both directions, and its new
+`evpn_direct_connect_health_check` switch, true by default for Direct Connect, adds the AWS interface,
+association and route checks; set it false only in emulation.
+Appliances record loss and average RTT over 20 pings
 to each workload VTEP; total loss to any peer, or no peers, fails. These probes
 do not test workload reachability or VLAN isolation. Those checks belong to
 the test collection. Direct callers of the removed `evpn_health_check` role
 must switch to this playbook or the owning role's `tasks_from: health_check`.
-The IPsec telemetry switch is `evpn_aws_vpn_health_check`.
+The IPsec telemetry switch is `evpn_aws_vpn_health_check`, true by default for IPsec;
+set it false only in emulation.
 The transport preflight moves to the `evpn_preflight` role's `main` entry point.
 Rename its settings from `evpn_health_check_accept_internet_mode_limits` and
 `evpn_health_check_workload_mtu` to `evpn_preflight_accept_internet_mode_limits` and
@@ -218,7 +233,7 @@ keep `evpn_aws_vpn_bgp_asn` under `onprem`. Notably:
   (disposable labs only). See that role's README.
 - **`evpn_aws_region`** — cross-check it matches the region you intend to
   provision in.
-- **`evpn_preflight_workload_mtu`** (WireGuard and IPsec): your CUDN/VLAN IP MTU. Unset (0), the
+- **`evpn_preflight_workload_mtu`** (every transport): your CUDN/VLAN IP MTU. Unset (0), the
   preflight reads it from the cluster on the control node, as peer discovery does, and fails if it cannot.
 - **`evpn_preflight_accept_internet_mode_limits`** must be `true` for WireGuard or
   IPsec. Set both in `group_vars/all.yml`, which provisioning reads on the control node. See the

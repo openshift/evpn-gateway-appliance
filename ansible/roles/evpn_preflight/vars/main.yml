@@ -5,3 +5,5 @@
 _evpn_preflight_workload_mtu_budget:
   wireguard: 1370
   aws_vpn: 1388
+  # The safe-mode contract: the path carries 1550 bytes (the on-premises MTU is the customer's).
+  direct-connect: 1500

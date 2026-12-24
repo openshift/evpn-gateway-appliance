@@ -75,6 +75,22 @@
 - name: Configure on-prem networking
   ansible.builtin.include_tasks: nm_networking.yml
 
+# ── Direct Connect ─────────────────────────────────────────────
+# Traffic to the VPCs leaves from evpn_bgp_ip, which is not on the uplink's subnet. With the default
+# arp_announce 0 the ARP request for evpn_direct_connect_next_hop would name it as the sender, which routers may ignore;
+# 2 names the uplink's own address.
+- name: Send ARP requests from the uplink's own address
+  ansible.posix.sysctl:
+    name: net.ipv4.conf.all.arp_announce
+    value: "2"
+    sysctl_file: /etc/sysctl.d/99-ega-direct-connect.conf
+    reload: true
+  when: evpn_transport_type == 'direct-connect'
+
+- name: Undo the Direct Connect ARP setting
+  ansible.builtin.include_tasks: dx_arp_clear.yml
+  when: evpn_transport_type != 'direct-connect'
+
 # ── FRR ────────────────────────────────────────────────────────
 - name: Reconcile FRR configuration
   ansible.builtin.include_role:

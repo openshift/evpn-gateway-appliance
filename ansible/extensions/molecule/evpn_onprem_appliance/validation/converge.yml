@@ -19,6 +19,7 @@
           subnet: 10.42.1.0/24
           onprem_gateway: 10.42.1.1
       evpn_transport_type: direct-connect
+      evpn_direct_connect_next_hop: 10.99.0.1
       evpn_bgp_ip: 10.44.44.1
       evpn_wireguard_tunnel_ip: 10.44.44.1/24
       evpn_bgp_asn: 65044
@@ -146,6 +147,10 @@
         expect: must be plain IPv4 addresses
         vars:
           evpn_bgp_ip: 10.44.44.1/24
+      - description: a Direct Connect next hop carrying a prefix
+        expect: evpn_direct_connect_next_hop must be a plain IPv4 address
+        vars:
+          evpn_direct_connect_next_hop: 10.99.0.1/30
       - description: a cloud tunnel address carrying a prefix
         expect: must be plain IPv4 addresses
         peer_host: relay-ip-prefix
@@ -187,6 +192,7 @@
         evpn_stretches:
           - {vlan: 100, name: production, subnet: 10.42.1.0/24, onprem_gateway: 10.42.1.1}
         evpn_transport_type: direct-connect
+        evpn_direct_connect_next_hop: 10.99.0.1
         evpn_bgp_ip: 10.44.44.1
         evpn_wireguard_tunnel_ip: 10.44.44.1/24
         evpn_bgp_asn: 65044
@@ -249,6 +255,7 @@
         evpn_trunk_interface: "trunk0"
         evpn_stretches: *id001
         evpn_transport_type: direct-connect
+        evpn_direct_connect_next_hop: 10.99.0.1
         evpn_bgp_ip: 10.44.44.1
         evpn_wireguard_tunnel_ip: 10.44.44.1/24
         evpn_bgp_asn: 65044

@@ -1,6 +1,6 @@
 ---
 # Data-plane checks that ip-netns into the simulated VMs this role creates. Moved
-# out of the product evpn_health_check role (they only make sense in the emulated
+# out of the product appliance health checks (they only make sense in the emulated
 # fabric; prod has no such namespaces). Run after network.evpn_gateway.deploy.
 
 # The pair's gateway address is anycast: replies to a probe from an appliance can land on its peer.
@@ -86,7 +86,7 @@
   when: evpn_transport_type | default('wireguard') == 'aws_vpn'
 
 # DISABLED pending the isolation-model decision — destined for the pytest/testinfra
-# layer as an xfail (see test/e2e/README.md). Carried over from evpn_health_check:
+# layer as an xfail (see test/e2e/README.md). These probes require the simulated appliances:
 # it fails today because prod reaches staging via L3 routing (ttl=63, one routed
 # hop), not an L2 VLAN leak (ttl=64) — the VMs are in different subnets, so the
 # appliance routes between them and nothing isolates the tenants at L3.

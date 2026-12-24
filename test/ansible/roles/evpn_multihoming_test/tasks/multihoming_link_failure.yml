@@ -160,8 +160,8 @@
 
     - name: Verify appliance A's BGP session stays established during access failure
       vars:
-        peer: "{{ (evpn_multihoming_test_access_bgp.stdout | from_json).get('ipv4Unicast', {}).get('peers', {}).get(failed_vtep, {}) }}"
-      ansible.builtin.command: podman exec frr vtysh -c "show bgp summary json"
+        peer: "{{ (evpn_multihoming_test_access_bgp.stdout | from_json).get('peers', {}).get(failed_vtep, {}) }}"
+      ansible.builtin.command: podman exec frr vtysh -c "show bgp l2vpn evpn summary json"
       delegate_to: "{{ item }}"
       loop: "{{ groups['cloud_infra'] }}"
       register: evpn_multihoming_test_access_bgp
@@ -180,13 +180,11 @@
       changed_when: true
       when: appliance_outage
 
-    - name: Restore the routed underlay through the TGW
+    # FRR reinstalls its own Direct Connect routes; the route to the peer's VTEP is the lab's.
+    - name: Restore the test topology's route to the peer VTEP after bringing the uplink back
       ansible.builtin.command: >-
-        ip route replace {{ item }} via 10.44.44.2 dev {{ uplink_link }}
+        ip route replace {{ surviving_vtep }}/32 via {{ hostvars['appliance-a'].evpn_direct_connect_next_hop }} dev {{ uplink_link }}
       delegate_to: appliance-a
-      loop:
-        - "{{ hostvars['appliance-a'].evpn_aws_workload_vpc_cidr }}"
-        - "{{ hostvars['appliance-a'].evpn_aws_infra_vpc_cidr }}"
       changed_when: true
       when: appliance_outage
 
