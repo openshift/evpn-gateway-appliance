@@ -155,8 +155,8 @@ against `onprem` and the relay checks against `cloud_infra`.
   the Molecule lane against a veth stand-in trunk; it is not yet validated
   against actual hardware or a real tagged customer trunk (source-audit.md).
 - This role configures WireGuard and IPsec endpoints; `direct-connect` uses an
-  externally configured routed underlay. Its transport preflight is deferred;
-  only the common health checks run until Direct Connect support is added.
+  externally configured routed underlay. Transport-specific DX preflight is not
+  implemented; common BGP/EVPN health checks do not qualify the DX transport.
 - WireGuard and EVPN have no inbound/outbound route policy beyond a
   defensive EVPN `maximum-prefix`; IPsec underlay IPv4 has the VPC/VTEP prefix
   lists described above. See the comment at the top of
@@ -236,3 +236,30 @@ each workload speaker's neighbor with the corresponding relay's ASN. With
 direct-connect or AWS VPN, FRR peers with both relays' distinct `evpn_bgp_ip`
 addresses; AWS VPN requires these addresses inside `evpn_aws_infra_vpc_cidr`.
 BFD is enabled on both relay sessions.
+
+## Additive deployment
+
+This additive deployment change covers `wireguard` and `aws_vpn`.
+Direct Connect transport preflight is planned separately.
+AWS VPN additions require the deployed two-tunnel handoff unchanged: saved
+connection/key files must match the existing templates and applied-file marker,
+underlay BGP and Child SAs must be healthy, and additions must not overlap AWS
+VPC prefixes or existing routes. The operation does not configure/restart IPsec,
+change keys, disable WireGuard, or rewrite the existing VTEP/bond. Full Deploy
+remains the path for underlay changes.
+
+The shared Collection Deploy playbook supports `evpn_add_stretch: true` with a
+complete `evpn_stretches` target and `evpn_requested_stretch`. An optional
+`evpn_stretch_additions` list includes independent reviewed pending additions
+from SCM; otherwise only the survey addition is applied. It validates relevant
+live ownership before changing hosts, skips destructive cleanup and preserves
+existing evpn_stretches. `evpn_validate_only: true` runs the same path read-only for
+native AAP preflight. The existing fabric must use the shared VLAN-aware
+`trunk-br` datapath; additive mode cannot migrate legacy per-VNI bridges or repair
+unrelated drift. Full deployment retains its normal reconciliation behavior.
+See [the Add-Stretch guide](../../aap/OPERATIONS.md#add-stretch-survey-and-safe-operation)
+for native inventory ownership, approval, survey inputs and retry behavior.
+
+During Add-Stretch read-only validation, per-VNI health checks exclude pending
+additions and check existing services, including when `evpn_stretches` is passed as
+extra-vars. Post-deployment health checks the complete target.

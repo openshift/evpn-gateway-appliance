@@ -6,6 +6,10 @@
 {% else %}
 ! KNOWN OPEN ITEM: no route-map/prefix-list policy; maximum-prefix below is only a defensive backstop (source-audit.md §1, "No BGP policy or limits").
 {% endif %}
+{% if _evpn_frr_additions is defined %}
+router bgp {{ evpn_bgp_asn }}
+ address-family l2vpn evpn
+{% else %}
 frr defaults traditional
 hostname {{ inventory_hostname }}
 log stdout informational
@@ -86,7 +90,8 @@ router bgp {{ evpn_bgp_asn }}
   neighbor {{ relay.evpn_bgp_ip_resolved }} maximum-prefix {{ evpn_bgp_max_prefix | default(1000) }}
 {% endfor %}
   advertise-all-vni
-{% for s in evpn_stretches %}
+{% endif %}
+{% for s in (_evpn_frr_additions if _evpn_frr_additions is defined else evpn_stretches) %}
 {% set vni = 10000 + s.vlan %}
   vni {{ vni }}
    rd {{ evpn_bgp_ip }}:{{ vni }}
@@ -101,6 +106,8 @@ router bgp {{ evpn_bgp_asn }}
  exit-address-family
 exit
 !
+{% if _evpn_frr_additions is not defined %}
 ip route {{ evpn_bgp_ip }}/32 blackhole
+{% endif %}
 !
 end

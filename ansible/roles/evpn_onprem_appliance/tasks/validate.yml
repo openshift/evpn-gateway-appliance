@@ -299,3 +299,38 @@
         fail_msg: IPsec tunnels require distinct canonical link-local /30 inside networks and distinct eBGP ASNs.
       vars:
         _cidrs: "{{ evpn_aws_vpn_tunnels | map(attribute='inside_cidr', default=none) | list }}"
+
+# The existing argument specs own types and required fields. Additive mode adds
+# preservation and cross-stretch overlap checks; the survey cannot alter another definition.
+- name: Require additive inputs to preserve the baseline within the complete target
+  ansible.builtin.assert:
+    that:
+      - _additions | length > 0
+      - _additions | difference(evpn_stretches) | length == 0
+      - evpn_existing_stretches | default([]) | difference(evpn_stretches) | length == 0
+    fail_msg: The complete target must preserve existing evpn_stretches and contain every approved addition.
+  vars:
+    _additions: "{{ evpn_stretch_additions | default([evpn_requested_stretch]) }}"
+  when: evpn_add_stretch | default(false) | bool
+
+- name: Reject an addition whose subnet overlaps another desired stretch
+  ansible.builtin.assert:
+    that:
+      - not (item.0.subnet | ansible.utils.ipaddr('network') | ansible.utils.ipaddr(item.1.subnet))
+      - not (item.1.subnet | ansible.utils.ipaddr('network') | ansible.utils.ipaddr(item.0.subnet))
+    fail_msg: The requested subnet overlaps an existing stretch.
+  loop: "{{ evpn_stretches | product(evpn_stretch_additions | default([evpn_requested_stretch] if evpn_add_stretch | default(false) | bool else [])) | list }}"
+  when:
+    - evpn_add_stretch | default(false) | bool
+    - item.0.vlan != item.1.vlan
+
+- name: Keep the requested overlay subnet separate from the existing tunnel network
+  ansible.builtin.assert:
+    that:
+      - not (item.subnet | ansible.utils.ipaddr('network') | ansible.utils.ipaddr(_tunnel_network))
+      - not (_tunnel_network | ansible.utils.ipaddr('network') | ansible.utils.ipaddr(item.subnet))
+    fail_msg: The requested stretch overlaps the existing tunnel network.
+  vars:
+    _tunnel_network: "{{ evpn_wireguard_tunnel_ip | ansible.utils.ipaddr('network/prefix') }}"
+  when: evpn_add_stretch | default(false) | bool and evpn_transport_type == 'wireguard'
+  loop: "{{ evpn_stretch_additions | default([evpn_requested_stretch] if evpn_add_stretch | default(false) | bool else []) }}"
