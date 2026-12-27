@@ -286,7 +286,9 @@ def test_built_and_installed_collection_contains_the_aap_administration_layer(tm
         for play in load(adapter):
             imported = play.get('ansible.builtin.import_playbook')
             if imported:
-                assert (adapter.parent / imported).resolve().is_file()
+                target = (collection / 'playbooks' / (imported.removeprefix('network.evpn_gateway.') + '.yml')
+                          if imported.startswith('network.evpn_gateway.') else adapter.parent / imported)
+                assert target.resolve().is_file()
 
 
 def assert_success(result):
@@ -790,8 +792,8 @@ def test_survey_adapter_maps_inputs_and_stops_invalid_requests_before_deploy(tmp
         shutil.copy2(CAC / 'playbooks' / name, source / name)
     (source.parent / 'tasks').mkdir()
     shutil.copy2(CAC / 'tasks/workload-peers.yml', source.parent / 'tasks/workload-peers.yml')
-    canonical = tmp_path / 'ansible/playbooks'
-    canonical.mkdir()
+    canonical = tmp_path / 'collections/ansible_collections/network/evpn_gateway/playbooks'
+    canonical.mkdir(parents=True)
     marker = tmp_path / 'canonical-called'
     (canonical / 'deploy.yml').write_text(yaml.safe_dump([{
         'hosts': 'cloud_infra:onprem', 'gather_facts': False, 'connection': 'local', 'tasks': [
@@ -910,7 +912,8 @@ def test_survey_adapter_maps_inputs_and_stops_invalid_requests_before_deploy(tmp
         inventory.write_text(inventory.read_text().replace("name: '{{ 7 * 7 }}'", "name: !unsafe '{{ 7 * 7 }}'"))
         inputs.write_text(inputs.read_text().replace('aap_evpn_survey_stretches: ', 'aap_evpn_survey_stretches: !unsafe ', 1))
     env = os.environ | {'ANSIBLE_HOME': str(tmp_path / 'home'), 'ANSIBLE_LOCAL_TEMP': str(tmp_path / 'local'),
-                        'ANSIBLE_REMOTE_TEMP': str(tmp_path / 'remote'), 'ANSIBLE_NOCOLOR': '1', 'ANSIBLE_LOG_PATH': '/dev/null'}
+                        'ANSIBLE_REMOTE_TEMP': str(tmp_path / 'remote'), 'ANSIBLE_NOCOLOR': '1', 'ANSIBLE_LOG_PATH': '/dev/null',
+                        'ANSIBLE_COLLECTIONS_PATH': str(tmp_path / 'collections')}
     result = subprocess.run(['ansible-playbook', '-i', str(inventory), str(source / 'deploy.yml'), '-e', '@' + str(inputs)],
                             cwd=tmp_path, env=env, capture_output=True, text=True, timeout=45)
     if case in {'valid', 'aws-vpn', 'aws-vpn-pair', 'aws-vpn-quoted-asn', 'aws-vpn-reordered-tunnels', 'literal-template', 'reordered-stretches', 'no-mtu', 'safe-mtu',
@@ -949,8 +952,8 @@ def test_health_scope_stops_false_green_jobs_before_the_canonical_boundary(tmp_p
     source.mkdir(parents=True)
     for name in ['health-check.yml', 'validate-targets.yml']:
         shutil.copy2(CAC / 'playbooks' / name, source / name)
-    canonical = tmp_path / 'ansible/playbooks'
-    canonical.mkdir()
+    canonical = tmp_path / 'collections/ansible_collections/network/evpn_gateway/playbooks'
+    canonical.mkdir(parents=True)
     marker = tmp_path / 'health-called'
     (canonical / 'health_check.yml').write_text(yaml.safe_dump([{
         'name': 'Record canonical health invocation only', 'hosts': 'cloud_infra:onprem',
@@ -979,6 +982,7 @@ def test_health_scope_stops_false_green_jobs_before_the_canonical_boundary(tmp_p
     env = os.environ | {
         'ANSIBLE_HOME': str(tmp_path / 'home'), 'ANSIBLE_LOCAL_TEMP': str(tmp_path / 'tmp'),
         'ANSIBLE_REMOTE_TEMP': str(tmp_path / 'modules'), 'ANSIBLE_NOCOLOR': '1', 'ANSIBLE_LOG_PATH': '/dev/null',
+        'ANSIBLE_COLLECTIONS_PATH': str(tmp_path / 'collections'),
     }
     result = subprocess.run(['ansible-playbook', '-i', str(inventory), str(source / 'health-check.yml')],
                             cwd=tmp_path, env=env, capture_output=True, text=True, timeout=45)
@@ -1055,7 +1059,7 @@ class ActionModule(ActionBase):
 
 
 @pytest.mark.parametrize('case', [
-    'addition', 'readonly-checkout', 'repeat', 'conflict', 'stale', 'expired', 'failed-apply', 'save-failure', 'independent',
+    'addition', 'artifact-null-empty', 'readonly-checkout', 'repeat', 'conflict', 'stale', 'expired', 'failed-apply', 'save-failure', 'independent',
     'addition-defaults', 'addition-quoted-numbers',
     'scm-addition', 'scm-legacy-artifact', 'scm-repeat', 'scm-independent', 'scm-unreviewed', 'scm-removal', 'scm-edit',
     'scm-no-baseline', 'scm-reviewed-baseline', 'scm-baseline-conflict', 'scm-pending', 'scm-combined-stale', 'scm-shared-change', 'scm-advanced', 'scm-sync', 'scm-sync-failure',
@@ -1082,7 +1086,7 @@ def test_add_stretch_uses_native_inventory_and_approval_artifacts(tmp_path, case
         for path in source.rglob('*'):
             path.chmod(0o555 if path.is_dir() else 0o444)
         source.chmod(0o555)
-    canonical = tmp_path / 'ansible/playbooks'
+    canonical = tmp_path / 'collections/ansible_collections/network/evpn_gateway/playbooks'
     canonical.mkdir(parents=True)
     mutation = tmp_path / 'mutation'
     (canonical / 'deploy.yml').write_text(yaml.safe_dump([{
@@ -1266,9 +1270,9 @@ class CallbackModule(CallbackBase):
             'evpn_transport_type': product_vars['evpn_transport_type'],
             'evpn_transport_mtu_mode': product_vars.get('evpn_transport_mtu_mode', 'safe'),
             'evpn_wireguard_tunnel_ip': host['evpn_wireguard_tunnel_ip'],
-            'evpn_wireguard_endpoint_ip': host.get('evpn_wireguard_endpoint_ip', ''),
+            'evpn_wireguard_endpoint_ip': host.get('evpn_wireguard_endpoint_ip') or None,
             'evpn_wireguard_port': int(product_vars['evpn_wireguard_port']),
-            'trunk': ''})
+            'trunk': None})
     if case == 'scm-shared-change':
         models[0] = dict(models[0], address='changed-target')
     event = {'awx_webhook_event_type': 'push', 'awx_webhook_payload': {
@@ -1358,6 +1362,19 @@ class CallbackModule(CallbackBase):
     assert_success(preflight)
     assert not mutation.exists() and json.loads(state.read_text())['writes'] == 0
     evidence = json.loads(artifacts.read_text())
+    if case == 'artifact-null-empty':
+        context = evidence['aap_evpn_approved_stretch']['context']
+        assert context['inventory_revision'] is None
+        assert all(row['trunk'] is None for row in context['targets'])
+        assert context['targets'][0]['evpn_wireguard_endpoint_ip'] is None
+        assert context['targets'][1]['evpn_wireguard_endpoint_ip'] == hosts['relay']['evpn_wireguard_endpoint_ip']
+        def delivered(value):
+            if isinstance(value, dict):
+                return {key: delivered(item) for key, item in value.items()}
+            if isinstance(value, list):
+                return [delivered(item) for item in value]
+            return None if value == '' else value
+        evidence['aap_evpn_approved_stretch']['context'] = delivered(evidence['aap_evpn_approved_stretch']['context'])
     assert evidence['aap_evpn_approved_stretch']['context']['workload_peers'] == [
         {'name': 'workload', 'evpn_bgp_ip': '192.0.2.30'}]
     assert 'SYNTHETIC-INVENTORY-SECRET' not in artifacts.read_text()
@@ -2292,11 +2309,13 @@ def test_execution_context_binds_scoped_inventory_changes(field, value):
     expression = task['ansible.builtin.set_fact']['_aap_evpn_target_models'].strip()[2:-2]
     environment = Environment(undefined=StrictUndefined)
     from ansible.plugins.filter.core import FilterModule
-    environment.filters.update(FilterModule().filters())
+    filters = FilterModule().filters()
+    environment.filters.update({name: filters[name] for name in ['combine', 'to_json', 'hash']})
     evaluate = environment.compile_expression(expression)
     relay = fabric_inputs([]) | gateway_inputs()['relay']
     base = {'item': 'relay', '_aap_evpn_target_models': []}
     original = evaluate(base | {'hostvars': {'relay': relay}})
+    assert original[0]['trunk'] is None
     changed = evaluate(base | {'hostvars': {'relay': relay | {field: value}}})
     assert changed != original
     assert 'bgp' not in original[0] and 'tunnel' not in original[0]
@@ -2313,7 +2332,9 @@ def test_aws_context_binds_nonsecret_handoff_without_wireguard_inputs(field, val
     task = next(row for row in load(CAC / 'tasks/execution-context.yml')
                 if row.get('name') == 'Bind nonsecret effective gateway inputs')
     environment = Environment(undefined=StrictUndefined)
-    environment.filters.update(FilterModule().filters())
+    # Register only the required Ansible filters; preserve Jinja's default.
+    filters = FilterModule().filters()
+    environment.filters.update({name: filters[name] for name in ['combine', 'to_json', 'hash']})
     evaluate = environment.compile_expression(task['ansible.builtin.set_fact']['_aap_evpn_target_models'].strip()[2:-2])
     host = {'evpn_transport_type': 'aws_vpn', 'evpn_bgp_asn': 65044, 'evpn_bgp_ip': '10.44.44.1',
             'evpn_bgp_workload_asn': 65200, 'evpn_aws_vpn_bgp_asn': 64512,
@@ -2321,6 +2342,8 @@ def test_aws_context_binds_nonsecret_handoff_without_wireguard_inputs(field, val
                 {'inside_cidr': '169.254.10.0/30', 'outside_ip': '192.0.2.20', 'secret_preshared_key': 'SYNTHETIC-SECRET'}]}
     base = {'item': 'appliance', '_aap_evpn_target_models': []}
     original = evaluate(base | {'hostvars': {'appliance': host}})
+    assert original[0]['evpn_bgp_max_prefix'] == 1000
+    assert original[0]['trunk'] is None
     changed = evaluate(base | {'hostvars': {'appliance': host | {field: value}}})
     assert changed != original
     assert 'SYNTHETIC-SECRET' not in json.dumps(original)
@@ -2471,3 +2494,124 @@ def test_aws_add_stretch_requires_the_owned_existing_vtep(defect):
                                              evpn_bgp_ip=None if defect == 'null-inventory-ip' else inventory_ip)
                for expr in guard['ansible.builtin.assert']['that']) is (
                    defect in {None, 'quoted-prefix', 'address-metadata', 'interface-metadata', 'alternate-inventory-ip'})
+
+
+def test_aap_health_resolves_installed_collection_roles_with_aap_role_path(tmp_path):
+    """Reproduce AAP's role path override without an external gateway or real health action."""
+    import shutil
+
+    source = tmp_path / 'project/ansible/aap/playbooks'
+    source.mkdir(parents=True)
+    for name in ['health-check.yml', 'validate-targets.yml']:
+        shutil.copy2(CAC / 'playbooks' / name, source / name)
+    collection = tmp_path / 'collections/ansible_collections/network/evpn_gateway'
+    (collection / 'playbooks').mkdir(parents=True)
+    for name in ['health_check.yml', 'validate_inventory.yml']:
+        shutil.copy2(ROOT / 'ansible/playbooks' / name, collection / 'playbooks' / name)
+    for role in ['evpn_cloud_infra', 'evpn_onprem_appliance']:
+        tasks = collection / 'roles' / role / 'tasks'
+        tasks.mkdir(parents=True)
+        for task_file in ['validate', 'health_check']:
+            (tasks / (task_file + '.yml')).write_text(yaml.safe_dump([{
+                'name': 'Record installed role resolution',
+                'ansible.builtin.debug': {'msg': 'installed-role-boundary'},
+            }]))
+    inventory = tmp_path / 'hosts.yml'
+    inventory.write_text(yaml.safe_dump({'all': {'children': {
+        'cloud_infra': {'hosts': {'relay': {'ansible_connection': 'local', 'ansible_host': '192.0.2.10'}}},
+        'onprem': {'hosts': {'appliance': {'ansible_connection': 'local', 'ansible_host': '192.0.2.20'}}},
+    }}}))
+    env = os.environ | {
+        'ANSIBLE_HOME': str(tmp_path / 'home'), 'ANSIBLE_LOCAL_TEMP': str(tmp_path / 'tmp'),
+        'ANSIBLE_COLLECTIONS_PATH': str(tmp_path / 'collections'),
+        'ANSIBLE_ROLES_PATH': str(tmp_path / 'runner/requirements_roles'),
+        'ANSIBLE_LOG_PATH': '/dev/null', 'ANSIBLE_NOCOLOR': '1',
+    }
+    result = subprocess.run(['ansible-playbook', '-i', str(inventory), str(source / 'health-check.yml')],
+                            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=45)
+    assert_success(result)
+    assert result.stdout.count('installed-role-boundary') == 4
+
+
+@pytest.mark.parametrize('case', [
+    'equal', 'key-order', 'revision', 'inventory', 'credentials', 'target',
+    'missing-null-field', 'number-type', 'expired', 'empty-revision-type', 'empty-target-type',
+])
+def test_context_gate_compares_serialized_approval_without_ignoring_changes(tmp_path, case):
+    import copy
+    task = next(row for row in load(CAC / 'tasks/execution-context.yml')
+                if row['name'] == 'Require the exact approved context inside the serialized execution job')
+    context = {'workflow': 15, 'revision': 'a' * 40, 'inventory': 4, 'credentials': [3, 4],
+               'target': [{'vlan': 100}, {'vlan': 400}], 'optional': None,
+               'inventory_revision': '', 'targets': [{'name': 'relay', 'trunk': ''}]}
+    current = copy.deepcopy(context)
+    if case == 'key-order':
+        current = dict(reversed(list(current.items())))
+    elif case == 'revision':
+        current['revision'] = 'b' * 40
+    elif case == 'inventory':
+        current['inventory'] = 5
+    elif case == 'credentials':
+        current['credentials'] = [3, 5]
+    elif case == 'target':
+        current['target'][1]['vlan'] = 401
+    elif case == 'missing-null-field':
+        current.pop('optional')
+    elif case == 'number-type':
+        current['workflow'] = '15'
+    elif case == 'empty-revision-type':
+        current['inventory_revision'] = None
+    elif case == 'empty-target-type':
+        current['targets'][0]['trunk'] = None
+    values = {
+        'aap_evpn_approved_stretch': {'context': context, 'created_at': '2000-01-01T00:00:00Z' if case == 'expired' else '{{ now(utc=true, fmt="%Y-%m-%dT%H:%M:%SZ") }}'},
+        '_aap_evpn_stretch_context': current, 'aap_evpn_approval_timeout': 3600,
+        'evpn_validate_only': False,
+    }
+    playbook = tmp_path / 'gate.yml'
+    playbook.write_text(yaml.safe_dump([{'hosts': 'localhost', 'gather_facts': False,
+                                        'vars': values, 'tasks': [task]}]))
+    env = os.environ | {'ANSIBLE_HOME': str(tmp_path / 'home'), 'ANSIBLE_LOCAL_TEMP': str(tmp_path / 'tmp'),
+                        'ANSIBLE_LOG_PATH': '/dev/null', 'ANSIBLE_NOCOLOR': '1'}
+    result = subprocess.run(['ansible-playbook', '-i', 'localhost,', str(playbook)],
+                            env=env, capture_output=True, text=True, timeout=30)
+    if case in ['equal', 'key-order']:
+        assert_success(result)
+    else:
+        assert result.returncode != 0
+        assert 'Approved context changed or expired' in result.stdout
+        assert 'Changed context fields=' not in result.stdout
+        assert 'approved type=' not in result.stdout
+        assert 'approval age seconds=' not in result.stdout
+
+
+@pytest.mark.parametrize('representation', ['string', 'datetime'])
+@pytest.mark.parametrize('age_seconds', [60, 7200, -600])
+def test_approval_lifetime_accepts_utc_string_or_yaml_datetime_without_extending_approval(tmp_path, representation, age_seconds):
+    from datetime import datetime, timedelta, timezone
+
+    task = next(row for row in load(CAC / 'tasks/execution-context.yml')
+                if row['name'] == 'Require the exact approved context inside the serialized execution job')
+    created = (datetime.now(timezone.utc) - timedelta(seconds=age_seconds)).replace(microsecond=0)
+    if representation == 'string':
+        created = created.strftime('%Y-%m-%dT%H:%M:%SZ')
+    context = {'workflow': 15, 'revision': 'a' * 40}
+    playbook = tmp_path / 'gate.yml'
+    playbook.write_text(yaml.safe_dump([{
+        'hosts': 'localhost', 'gather_facts': False,
+        'vars': {'aap_evpn_approved_stretch': {'context': context, 'created_at': created},
+                 '_aap_evpn_stretch_context': context,
+                 'aap_evpn_approval_timeout': 3600, 'evpn_validate_only': False},
+        'tasks': [task],
+    }]))
+    env = os.environ | {'ANSIBLE_HOME': str(tmp_path / 'home'), 'ANSIBLE_LOCAL_TEMP': str(tmp_path / 'tmp'),
+                        'ANSIBLE_LOG_PATH': '/dev/null', 'ANSIBLE_NOCOLOR': '1'}
+    result = subprocess.run(['ansible-playbook', '-i', 'localhost,', str(playbook)],
+                            env=env, capture_output=True, text=True, timeout=30)
+    assert 'strptime() argument 1 must be str' not in result.stdout + result.stderr
+    if age_seconds == 60:
+        assert_success(result)
+    else:
+        assert result.returncode != 0
+        assert 'Approved context changed or expired' in result.stdout
+        assert 'approval age seconds=' not in result.stdout

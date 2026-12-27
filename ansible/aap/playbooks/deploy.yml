@@ -170,7 +170,7 @@
         - hostvars.localhost._aap_evpn_workflow.launch_type | default('') != 'webhook'
 
 - name: Run the existing Collection in read-only mode before approval or mutation
-  ansible.builtin.import_playbook: ../../playbooks/deploy.yml
+  ansible.builtin.import_playbook: network.evpn_gateway.deploy
   vars:
     <<: *deployment_inputs
     evpn_validate_only: true
@@ -191,7 +191,7 @@
       when: aap_evpn_governed | default(false) | bool or evpn_add_stretch | default(false) | bool
 
 - name: Invoke the existing Collection deployment after validation and approval
-  ansible.builtin.import_playbook: ../../playbooks/deploy.yml
+  ansible.builtin.import_playbook: network.evpn_gateway.deploy
   vars:
     <<: *deployment_inputs
     evpn_preflight_complete: true

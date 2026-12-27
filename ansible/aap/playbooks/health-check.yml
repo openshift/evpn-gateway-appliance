@@ -5,4 +5,4 @@
   ansible.builtin.import_playbook: validate-targets.yml
 
 - name: Invoke the canonical Collection health check
-  ansible.builtin.import_playbook: ../../playbooks/health_check.yml
+  ansible.builtin.import_playbook: network.evpn_gateway.health_check

@@ -160,11 +160,11 @@
          'evpn_bgp_workload_asn': hostvars[item].evpn_bgp_workload_asn | int,
          'evpn_transport_type': hostvars[item].evpn_transport_type,
          'evpn_transport_mtu_mode': hostvars[item].evpn_transport_mtu_mode | default('safe'),
-         'trunk': hostvars[item].evpn_trunk_interface | default('')} | combine({'evpn_wireguard_tunnel_ip': hostvars[item].evpn_wireguard_tunnel_ip,
-         'evpn_wireguard_endpoint_ip': hostvars[item].evpn_wireguard_endpoint_ip | default(''),
+         'trunk': hostvars[item].evpn_trunk_interface | default(none, true)} | combine({'evpn_wireguard_tunnel_ip': hostvars[item].evpn_wireguard_tunnel_ip,
+         'evpn_wireguard_endpoint_ip': hostvars[item].evpn_wireguard_endpoint_ip | default(none, true),
          'evpn_wireguard_port': hostvars[item].evpn_wireguard_port | int}
          if hostvars[item].evpn_transport_type == 'wireguard' else {
-         'aws_vpn_customer_gateway_ip': hostvars[item].evpn_aws_vpn_customer_gateway_ip | default(''),
+         'aws_vpn_customer_gateway_ip': hostvars[item].evpn_aws_vpn_customer_gateway_ip | default(none, true),
          'aws_vpn_bgp_asn': hostvars[item].evpn_aws_vpn_bgp_asn | default(0) | int,
          'aws_vpn_handoff_digest': hostvars[item].evpn_aws_vpn_tunnels | default([]) | to_json(sort_keys=true) | hash('sha256'),
          'aws_vpn_inside_cidrs': hostvars[item].evpn_aws_vpn_tunnels | default([]) | map(attribute='inside_cidr') | sort | list,
@@ -185,37 +185,43 @@
     aap_evpn_inventory_action: prepare
   when: evpn_add_stretch | default(false) | bool
 
+# Build one native mapping.
 - name: Bind the complete reviewed execution context
   ansible.builtin.set_fact:
-    _aap_evpn_stretch_context:
-      workflow: "{{ awx_workflow_job_id | int }}"
-      targets: "{{ _aap_evpn_target_models }}"
-      workload_peers: "{{ _aap_evpn_workload_peers }}"
-      workload_peer_source: "{{ _aap_evpn_workload_peer_source }}"
-      inventory: "{{ _aap_evpn_job.inventory }}"
-      inventory_digest: "{{ _aap_evpn_inventory_digest }}"
-      inventory_revision: "{{ _aap_evpn_inventory_revision }}"
-      project: "{{ _aap_evpn_job.project }}"
-      revision: "{{ _aap_evpn_job.scm_revision }}"
-      execution_environment: "{{ _aap_evpn_job.execution_environment }}"
-      ee_image: "{{ _aap_evpn_reads.results[5].json.image }}"
-      credentials: "{{ _aap_evpn_reads.results[4].json.results | map(attribute='id') | sort }}"
-      addition: "{{ _aap_evpn_addition }}"
-      additions: "{{ _aap_evpn_additions }}"
-      existing: "{{ _aap_evpn_existing_stretches | sort(attribute='vlan') }}"
-      target: "{{ _aap_evpn_stretch_target }}"
-      webhook: "{{ _aap_evpn_workflow.launch_type | default('') == 'webhook' }}"
+    _aap_evpn_stretch_context: >-
+      {{ {'workflow': awx_workflow_job_id | int,
+          'targets': _aap_evpn_target_models,
+          'workload_peers': _aap_evpn_workload_peers,
+          'workload_peer_source': _aap_evpn_workload_peer_source,
+          'inventory': _aap_evpn_job.inventory,
+          'inventory_digest': _aap_evpn_inventory_digest,
+          'inventory_revision': _aap_evpn_inventory_revision | default(none, true),
+          'project': _aap_evpn_job.project,
+          'revision': _aap_evpn_job.scm_revision,
+          'execution_environment': _aap_evpn_job.execution_environment,
+          'ee_image': _aap_evpn_reads.results[5].json.image,
+          'credentials': _aap_evpn_reads.results[4].json.results | map(attribute='id') | sort,
+          'addition': _aap_evpn_addition,
+          'additions': _aap_evpn_additions,
+          'existing': _aap_evpn_existing_stretches | sort(attribute='vlan'),
+          'target': _aap_evpn_stretch_target,
+          'webhook': _aap_evpn_workflow.launch_type | default('') == 'webhook'} }}
 
 - name: Require the exact approved context inside the serialized execution job
   ansible.builtin.assert:
     that:
       - aap_evpn_approved_stretch is defined
-      - aap_evpn_approved_stretch.context == _aap_evpn_stretch_context
+      - >-
+        (aap_evpn_approved_stretch.context | to_json(sort_keys=true)) ==
+        (_aap_evpn_stretch_context | to_json(sort_keys=true))
       - _age | float >= 0
       - _age | float < aap_evpn_approval_timeout | int
-    fail_msg: Approved context changed or expired; relaunch preflight and obtain fresh approval. No automatic rebase is authorized.
+    fail_msg: >-
+      Approved context changed or expired; relaunch preflight and obtain fresh approval.
+      No automatic rebase is authorized.
   vars:
     _age: >-
-      {{ ((now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') | to_datetime('%Y-%m-%dT%H:%M:%SZ')) -
-          (aap_evpn_approved_stretch.created_at | to_datetime('%Y-%m-%dT%H:%M:%SZ'))).total_seconds() }}
+      {{ (now(utc=true) -
+          (aap_evpn_approved_stretch.created_at | string | regex_replace('T', ' ') |
+           regex_replace('(Z|[+]00:00)$', '') | to_datetime('%Y-%m-%d %H:%M:%S'))).total_seconds() }}
   when: not (evpn_validate_only | default(false) | bool)

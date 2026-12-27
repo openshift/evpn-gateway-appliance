@@ -30,8 +30,9 @@ legacy input names are not supported.
   launch-time Project updates disabled, containing the thin scope/survey adapters
   under `ansible/aap/playbooks/` (`deploy.yml`, `health-check.yml`,
   `validate-targets.yml`), and Collection playbooks `deploy.yml`, `validate_inventory.yml` and
-  `health_check.yml` under `ansible/playbooks/`. Project-root paths are used,
-  not Collection FQCNs.
+  `health_check.yml` under `ansible/playbooks/`. Job Templates use Project-relative
+  adapter paths; adapters import canonical playbooks from the installed
+  `network.evpn_gateway` Collection by FQCN.
 - An inventory selected through one of the modes below. For actual gateway
   operations, it contains provisioned `cloud_infra` and `onprem` hosts,
   optional declared `cloud_workload` peers with `evpn_bgp_ip` values, and the nested `evpn_stretches`,
@@ -104,25 +105,14 @@ EE dependencies.
 
 **Role lookup.**
 
-The Collection deployment and health playbooks call `evpn_cloud_infra`,
-`evpn_onprem_appliance`, `evpn_monitoring` and `evpn_preflight` by short name;
-roles also include `evpn_frr`. Installing the Collection alone does not make its
-role directory a normal short-role search path. Configure the user-supplied EE's
-runtime `ANSIBLE_ROLES_PATH` to include the approved installed Collection's
-`roles` directory before other copies of those roles. For a common Builder
-installation layout, that directory is:
+AAP adapters import `network.evpn_gateway.deploy` and
+`network.evpn_gateway.health_check` from the approved Collection installed in the
+EE. This preserves Collection context so their short role names resolve without
+requiring a custom `ANSIBLE_ROLES_PATH`. AAP Job Templates still point to the
+Project-relative adapters under `ansible/aap/playbooks/`.
 
-```text
-/usr/share/ansible/collections/ansible_collections/network/evpn_gateway/roles
-```
-
-This is an example installation path, not a required image layout. Determine the
-actual location in your image and preserve other role paths your EE needs.
-Configure this in your image/runtime configuration; it is not a `user_inputs.yml`
-setting.
-The source checkout's `ansible/ansible.cfg` is not loaded automatically when AAP
-launches a Project-root playbook. Avoid Project-level Collection installs or role
-search paths that shadow the reviewed content embedded in your EE.
+Keep the EE's installed Collection aligned with the reviewed automation revision.
+Avoid Project-level Collection installs that shadow the approved EE content.
 
 **EE binding.**
 
@@ -892,11 +882,14 @@ pending/running jobs, including workflows waiting for approval. Cleanup refuses 
 jobs; this check is not a lock against another user launching a new request.
 
 With `EVPN_AAP_DIR` set as in the setup steps, preview the exact names and deletion changes:
+
 ```bash
 ansible-playbook -i localhost, "$EVPN_AAP_DIR/cleanup.yml" \
   -e @"/path/to/user_inputs.yml" --check
 ```
+
 After reviewing the preview, execute the same command without `--check`:
+
 ```bash
 ansible-playbook -i localhost, "$EVPN_AAP_DIR/cleanup.yml" \
   -e @"/path/to/user_inputs.yml"
