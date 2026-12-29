@@ -11,68 +11,127 @@
       {{ peers }}
   no_log: true
 
-- name: Install the AWS Child SA link-state hook
-  ansible.builtin.copy:
-    src: ega-aws-link.sh
-    dest: /etc/ipsec.d/ega-aws-link
-    owner: root
-    group: root
-    mode: "0644"
-
-- name: Create the IPsec service override directory
-  ansible.builtin.file:
-    path: /etc/systemd/system/ipsec.service.d
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
-
-- name: Reset stale AWS link state before each pluto start
-  ansible.builtin.copy:
-    dest: /etc/systemd/system/ipsec.service.d/ega-aws.conf
-    owner: root
-    group: root
-    mode: "0644"
-    content: |
-      # Managed by Ansible — do not edit manually
-      [Service]
-      ExecStartPre=/bin/sh /etc/ipsec.d/ega-aws-link --reset
-
-# Start before the connections exist, so the first deploy negotiates each tunnel once, in the handler.
-- name: Enable and start IPsec
-  ansible.builtin.systemd:
-    name: ipsec
-    daemon_reload: true
-    state: started
-    enabled: true
-
-- name: Deploy AWS IPsec connections
-  ansible.builtin.template:
-    src: ega-aws.conf.j2
-    dest: /etc/ipsec.d/ega-aws.conf
-    owner: root
-    group: root
-    mode: "0644"
-    validate: ipsec addconn --checkconfig --config %s
-  notify: Replace AWS IPsec connections
-
-- name: Deploy AWS IPsec preshared keys
-  diff: false
-  ansible.builtin.template:
-    src: ega-aws.secrets.j2
-    dest: /etc/ipsec.d/ega-aws.secrets
-    owner: root
-    group: root
-    mode: "0600"
-  notify: Replace AWS IPsec connections
+# Add-Stretch must reuse the deployed underlay, including its applied keys.
+- name: Preserve the applied AWS VPN handoff during additive deployment
+  when: evpn_add_stretch | default(false) | bool
   no_log: true
+  block:
+    - name: Read the existing AWS VPN BGP policy
+      ansible.builtin.command:
+        argv: [podman, exec, frr, vtysh, -c, show running-config]
+      register: _evpn_onprem_appliance_ipsec_running
+      changed_when: false
 
-# Replace the tunnels in the final handler flush unless the current files are the ones last applied, so a
-# failed or interrupted deploy is retried; a reboot meanwhile loads the new files.
-- name: Check that the AWS IPsec connections are applied
-  ansible.builtin.command: sha256sum --check --status /etc/ipsec.d/ega-aws.applied
-  register: _evpn_onprem_appliance_ipsec_applied
-  changed_when: _evpn_onprem_appliance_ipsec_applied.rc != 0
-  failed_when: false
-  check_mode: false
-  notify: Replace AWS IPsec connections
+    - name: Preserve AWS underlay peers and the advertised VTEP
+      ansible.builtin.assert:
+        that:
+          - "(' neighbor ' ~ item.aws_inside_ip ~ ' remote-as ' ~ item.aws_bgp_asn | string) in _evpn_onprem_appliance_ipsec_running.stdout_lines"
+          - "('  network ' ~ evpn_bgp_ip ~ '/32') in _evpn_onprem_appliance_ipsec_running.stdout_lines"
+        fail_msg: Add-Stretch cannot change AWS underlay BGP identity or peers.
+      loop: "{{ _evpn_onprem_appliance_ipsec_peers }}"
+
+    - name: Require the existing AWS VPC prefix policy
+      ansible.builtin.assert:
+        that: _evpn_onprem_appliance_ipsec_running.stdout | regex_findall('(?m)^ip prefix-list EGA-AWS-IN seq [0-9]+ permit ') | length == 2
+        fail_msg: Add-Stretch requires the deployed AWS VPC prefix policy.
+
+    - name: Reject additions overlapping the deployed AWS VPC prefix policy
+      ansible.builtin.assert:
+        that:
+          - _evpn_onprem_appliance_ipsec_prefixes | length == 2
+          - not (item.0.subnet | ansible.utils.ipaddr('network') | ansible.utils.ipaddr(item.1))
+          - not (item.1 | ansible.utils.ipaddr('network') | ansible.utils.ipaddr(item.0.subnet))
+        fail_msg: Add-Stretch cannot overlap the deployed AWS VPC prefixes.
+      vars:
+        _evpn_onprem_appliance_ipsec_prefixes: >-
+          {{ _evpn_onprem_appliance_ipsec_running.stdout |
+             regex_findall('(?m)^ip prefix-list EGA-AWS-IN seq [0-9]+ permit ([0-9./]+)$') }}
+      loop: >-
+        {{ evpn_stretch_additions | default([evpn_requested_stretch]) |
+           product(_evpn_onprem_appliance_ipsec_prefixes) | list }}
+
+    - name: Read the saved AWS VPN connection and key files
+      ansible.builtin.slurp:
+        src: "/etc/ipsec.d/{{ item }}"
+      loop: [ega-aws.conf, ega-aws.secrets]
+      register: _evpn_onprem_appliance_saved_ipsec
+
+    - name: Require unchanged AWS VPN endpoints inside networks and keys
+      ansible.builtin.assert:
+        that:
+          - (_evpn_onprem_appliance_saved_ipsec.results[0].content | b64decode | trim) == (lookup('ansible.builtin.template', 'ega-aws.conf.j2') | trim)
+          - (_evpn_onprem_appliance_saved_ipsec.results[1].content | b64decode | trim) == (lookup('ansible.builtin.template', 'ega-aws.secrets.j2') | trim)
+        fail_msg: Add-Stretch cannot change AWS VPN handoff or keys; reconcile the underlay through Deploy first.
+
+    - name: Require the saved AWS VPN files to be the applied configuration
+      ansible.builtin.command: sha256sum --check --status /etc/ipsec.d/ega-aws.applied
+      changed_when: false
+
+- name: Configure AWS VPN only during full deployment
+  when: not (evpn_add_stretch | default(false) | bool) and not (evpn_validate_only | default(false) | bool)
+  block:
+    - name: Install the AWS Child SA link-state hook
+      ansible.builtin.copy:
+        src: ega-aws-link.sh
+        dest: /etc/ipsec.d/ega-aws-link
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Create the IPsec service override directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/ipsec.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Reset stale AWS link state before each pluto start
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/ipsec.service.d/ega-aws.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by Ansible — do not edit manually
+          [Service]
+          ExecStartPre=/bin/sh /etc/ipsec.d/ega-aws-link --reset
+
+    # Start before the connections exist, so the first deploy negotiates each tunnel once, in the handler.
+    - name: Enable and start IPsec
+      ansible.builtin.systemd:
+        name: ipsec
+        daemon_reload: true
+        state: started
+        enabled: true
+
+    - name: Deploy AWS IPsec connections
+      ansible.builtin.template:
+        src: ega-aws.conf.j2
+        dest: /etc/ipsec.d/ega-aws.conf
+        owner: root
+        group: root
+        mode: "0644"
+        validate: ipsec addconn --checkconfig --config %s
+      notify: Replace AWS IPsec connections
+
+    - name: Deploy AWS IPsec preshared keys
+      diff: false
+      ansible.builtin.template:
+        src: ega-aws.secrets.j2
+        dest: /etc/ipsec.d/ega-aws.secrets
+        owner: root
+        group: root
+        mode: "0600"
+      notify: Replace AWS IPsec connections
+      no_log: true
+
+    # Replace the tunnels in the final handler flush unless the current files are the ones last applied, so a
+    # failed or interrupted deploy is retried; a reboot meanwhile loads the new files.
+    - name: Check that the AWS IPsec connections are applied
+      ansible.builtin.command: sha256sum --check --status /etc/ipsec.d/ega-aws.applied
+      register: _evpn_onprem_appliance_ipsec_applied
+      changed_when: _evpn_onprem_appliance_ipsec_applied.rc != 0
+      failed_when: false
+      check_mode: false
+      notify: Replace AWS IPsec connections

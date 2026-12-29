@@ -8,6 +8,20 @@ argument_specs:
         the VLAN trunk on a physical interface, per-stretch VXLAN interfaces
         and bridges, and FRR configured as the on-prem VTEP.
     options: &role_options
+      evpn_add_stretch:
+        type: bool
+        default: false
+        description: >-
+          Additive-only deployment selected by the shared deploy playbook.
+          Requires a complete target and evpn_requested_stretch. SCM may also
+          supply evpn_stretch_additions for independently reviewed pending additions.
+      evpn_stretch_additions:
+        type: list
+        elements: dict
+        description: >-
+          Reviewed additions using the existing stretches schema. When omitted,
+          additive mode uses only evpn_requested_stretch. All additions must be
+          present in the complete target and pass the same preservation checks.
       evpn_aws_vpn_tunnels:
         # The automatic role validation action prints type errors without censoring no_log values.
         # Check the schema with secret-safe assertions in tasks/validate.yml and validate_ipsec_handoff.yml.
