@@ -776,6 +776,7 @@ def deploy_survey(shared, hosts):
     'aws-vpn-quoted-asn', 'aws-vpn-reordered-tunnels',
     'literal-template', 'invalid-json', 'object', 'empty', 'string-vlan', 'unsupported-transport',
     'missing-all', 'missing-asn', 'blank-asn', 'blank-stretches', 'null-address',
+    'whitespace-addresses', 'whitespace-survey', 'blank-address',
     'inventory-mismatch', 'inventory-tunnel-mismatch', 'inventory-missing-state', 'inventory-host-mismatch',
     'reordered-stretches', 'inventory-default-max-prefix', 'inventory-quoted-numbers',
     'inventory-max-prefix-mismatch', 'inventory-invalid-asn', 'inventory-invalid-port',
@@ -828,6 +829,13 @@ def test_survey_adapter_maps_inputs_and_stops_invalid_requests_before_deploy(tmp
         answers['aap_evpn_survey_stretches'] = '   '
     elif case == 'null-address':
         answers['aap_evpn_survey_onprem_ip'] = None
+    elif case == 'whitespace-addresses':
+        answers['aap_evpn_survey_onprem_ip'] = ' \t' + answers['aap_evpn_survey_onprem_ip'] + ' \n'
+        answers['aap_evpn_survey_cloud_ip'] = '\n' + answers['aap_evpn_survey_cloud_ip'] + '\t '
+    elif case == 'whitespace-survey':
+        answers = {key: ' \t' + str(value) + ' \n' for key, value in answers.items()}
+    elif case == 'blank-address':
+        answers['aap_evpn_survey_onprem_ip'] = ' \t '
     if case == 'inventory-mismatch':
         hosts['relay']['evpn_bgp_asn'] = 65400
     elif case == 'inventory-tunnel-mismatch':
@@ -917,7 +925,7 @@ def test_survey_adapter_maps_inputs_and_stops_invalid_requests_before_deploy(tmp
     result = subprocess.run(['ansible-playbook', '-i', str(inventory), str(source / 'deploy.yml'), '-e', '@' + str(inputs)],
                             cwd=tmp_path, env=env, capture_output=True, text=True, timeout=45)
     if case in {'valid', 'aws-vpn', 'aws-vpn-pair', 'aws-vpn-quoted-asn', 'aws-vpn-reordered-tunnels', 'literal-template', 'reordered-stretches', 'no-mtu', 'safe-mtu',
-                'inventory-default-max-prefix', 'inventory-quoted-numbers'}:
+                'inventory-default-max-prefix', 'inventory-quoted-numbers', 'whitespace-addresses', 'whitespace-survey'}:
         assert_success(result)
         assert marker.exists()
     else:
@@ -1060,7 +1068,8 @@ class ActionModule(ActionBase):
 
 @pytest.mark.parametrize('case', [
     'addition', 'artifact-null-empty', 'readonly-checkout', 'repeat', 'conflict', 'stale', 'expired', 'failed-apply', 'save-failure', 'independent',
-    'addition-defaults', 'addition-quoted-numbers',
+    'addition-defaults', 'addition-quoted-numbers', 'addition-whitespace', 'repeat-whitespace',
+    'scm-addition-whitespace', 'blank-addition-name', 'blank-addition-subnet', 'blank-addition-gateway',
     'scm-addition', 'scm-legacy-artifact', 'scm-repeat', 'scm-independent', 'scm-unreviewed', 'scm-removal', 'scm-edit',
     'scm-no-baseline', 'scm-reviewed-baseline', 'scm-baseline-conflict', 'scm-pending', 'scm-combined-stale', 'scm-shared-change', 'scm-advanced', 'scm-sync', 'scm-sync-failure',
     'webhook', 'webhook-gitlab', 'webhook-wrong-repo', 'webhook-wrong-ref', 'webhook-stale',
@@ -1224,7 +1233,7 @@ class CallbackModule(CallbackBase):
                 'onprem_gateway': '192.0.2.1'}
     second = {'vlan': 400, 'name': 'independent', 'subnet': '203.0.113.0/24',
               'onprem_gateway': '203.0.113.1'}
-    desired = [old, addition] if case == 'repeat' else [old, second] if case == 'independent' else [old]
+    desired = [old, addition] if case in {'repeat', 'repeat-whitespace'} else [old, second] if case == 'independent' else [old]
     if case == 'conflict':
         desired.append(dict(addition, name='conflicting-existing'))
     scm = case.startswith(('scm-', 'webhook'))
@@ -1308,6 +1317,11 @@ class CallbackModule(CallbackBase):
     answers = {'evpn_add_stretch': True, 'test_case': case, 'awx_job_id': 11, 'awx_workflow_job_id': 99,
                'evpn_validate_only': True, 'aap_evpn_approval_timeout': 3600,
                **{'aap_evpn_survey_stretch_' + {'onprem_gateway': 'gateway'}.get(key, key): value for key, value in addition.items()}}
+    if case in {'addition-whitespace', 'repeat-whitespace', 'scm-addition-whitespace'}:
+        answers.update({key: ' \t' + str(value) + ' \n' for key, value in answers.items()
+                        if key.startswith('aap_evpn_survey_stretch_')})
+    elif case.startswith('blank-addition-'):
+        answers['aap_evpn_survey_stretch_' + case.removeprefix('blank-addition-')] = ' \t '
     if scm:
         answers.update(aap_evpn_governed=True, aap_evpn_inventory_source_id=6, aap_evpn_inventory_project_id=7,
                        aap_evpn_inventory_repository='https://git.example.invalid/team/inventory.git',
@@ -1354,7 +1368,8 @@ class CallbackModule(CallbackBase):
     rejected = {'conflict', 'scm-unreviewed', 'scm-removal', 'scm-edit', 'scm-no-baseline', 'scm-baseline-conflict', 'scm-shared-change',
                 'webhook-wrong-repo', 'webhook-wrong-ref', 'webhook-stale', 'webhook-delete', 'webhook-event',
                 'webhook-stretch-only', 'governed-deploy-discovery-empty', 'governed-deploy-discovery-api-failure',
-                'scm-discovery-baseline-change', 'governed-deploy-tunnel-mismatch'}
+                'scm-discovery-baseline-change', 'governed-deploy-tunnel-mismatch',
+                'blank-addition-name', 'blank-addition-subnet', 'blank-addition-gateway'}
     if case in rejected:
         assert preflight.returncode != 0
         assert not artifacts.exists() and not mutation.exists()
@@ -1435,6 +1450,9 @@ class CallbackModule(CallbackBase):
         changed = json.loads(state.read_text())
         changed['variables']['evpn_stretches'].append(second)
         state.write_text(json.dumps(changed))
+    if case in {'addition-whitespace', 'repeat-whitespace', 'scm-addition-whitespace'}:
+        answers.update({key: value.strip() for key, value in answers.items()
+                        if key.startswith('aap_evpn_survey_stretch_') and isinstance(value, str)})
     execution = run(answers | evidence | {'evpn_validate_only': False, 'awx_job_id': 12})
     if case in {'expired', 'stale', 'failed-apply', 'save-failure', 'scm-advanced', 'scm-combined-stale', 'webhook-advanced', 'governed-deploy-stale', 'governed-deploy-expired',
                 'governed-deploy-peer-change', 'governed-deploy-peer-added', 'governed-deploy-peer-removal',
@@ -1450,8 +1468,8 @@ class CallbackModule(CallbackBase):
         assert_success(execution)
         saved = json.loads(state.read_text())
         assert saved['variables']['private_setting'] == 'SYNTHETIC-INVENTORY-SECRET'
-        assert saved['variables']['evpn_stretches'] == sorted(desired + ([] if case == 'repeat' or scm or case.startswith('governed-deploy') else [addition]), key=lambda item: item['vlan'])
-        assert saved['writes'] == (0 if case == 'repeat' or scm or case.startswith('governed-deploy') else 1)
+        assert saved['variables']['evpn_stretches'] == sorted(desired + ([] if case in {'repeat', 'repeat-whitespace'} or scm or case.startswith('governed-deploy') else [addition]), key=lambda item: item['vlan'])
+        assert saved['writes'] == (0 if case in {'repeat', 'repeat-whitespace'} or scm or case.startswith('governed-deploy') else 1)
         assert mutation.exists()
 
 
@@ -2264,7 +2282,10 @@ class ActionModule(ActionBase):
 
 
 @pytest.mark.parametrize('case', ['valid', 'defaults', 'quoted-numbers', 'changed-host-limit',
-                                 'changed-asn', 'changed-port', 'changed-prefix', 'changed-limit'])
+                                 'changed-asn', 'changed-port', 'changed-prefix', 'changed-limit',
+                                 'whitespace-onprem', 'whitespace-relay', 'whitespace-both',
+                                 'changed-prefix-whitespace', 'changed-internal-space',
+                                 'whitespace-numbers', 'whitespace-transport', 'changed-transport-whitespace'])
 def test_scalar_survey_comparisons_follow_host_scope(case):
     """Evaluate the actual survey assertions without requiring an Ansible worker."""
     from jinja2 import Environment, StrictUndefined
@@ -2279,7 +2300,23 @@ def test_scalar_survey_comparisons_follow_host_scope(case):
         hosts['appliance']['evpn_bgp_max_prefix'] = 500
         hosts['relay']['evpn_bgp_max_prefix'] = 2000
     answers = deploy_survey(shared, hosts)
-    if case == 'changed-asn':
+    if case in {'whitespace-onprem', 'whitespace-both'}:
+        answers['aap_evpn_survey_onprem_ip'] = ' \t' + answers['aap_evpn_survey_onprem_ip'] + ' \n'
+    if case in {'whitespace-relay', 'whitespace-both'}:
+        answers['aap_evpn_survey_cloud_ip'] = '\n' + answers['aap_evpn_survey_cloud_ip'] + '\t '
+    if case == 'whitespace-numbers':
+        for field in ['onprem_asn', 'infra_asn', 'workload_asn', 'max_prefix', 'wireguard_port']:
+            key = 'aap_evpn_survey_' + field
+            answers[key] = ' \t' + str(answers[key]) + ' \n'
+    elif case == 'whitespace-transport':
+        answers['aap_evpn_survey_transport'] = ' wireguard\n'
+    elif case == 'changed-transport-whitespace':
+        answers['aap_evpn_survey_transport'] = ' aws_vpn '
+    if case == 'changed-prefix-whitespace':
+        answers['aap_evpn_survey_cloud_ip'] = ' 10.44.44.2/25 '
+    elif case == 'changed-internal-space':
+        answers['aap_evpn_survey_cloud_ip'] = '10.44.44.2 /24'
+    elif case == 'changed-asn':
         answers['aap_evpn_survey_infra_asn'] = 65400
     elif case == 'changed-port':
         answers['aap_evpn_survey_wireguard_port'] = 51821

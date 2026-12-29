@@ -75,8 +75,8 @@
     - name: Map the flat survey into the existing Collection stretch schema
       ansible.builtin.set_fact:
         _aap_evpn_addition: >-
-          {{ {'vlan': aap_evpn_survey_stretch_vlan | int, 'name': aap_evpn_survey_stretch_name,
-              'subnet': aap_evpn_survey_stretch_subnet, 'onprem_gateway': aap_evpn_survey_stretch_gateway} }}
+          {{ {'vlan': aap_evpn_survey_stretch_vlan | int, 'name': aap_evpn_survey_stretch_name | trim,
+              'subnet': aap_evpn_survey_stretch_subnet | trim, 'onprem_gateway': aap_evpn_survey_stretch_gateway | trim} }}
 
     - name: Reject changing an existing VLAN through Add-Stretch
       ansible.builtin.assert:

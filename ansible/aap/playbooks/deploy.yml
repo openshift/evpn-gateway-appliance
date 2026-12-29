@@ -45,7 +45,7 @@
       {{ hostvars.localhost._aap_evpn_stretch_target if evpn_add_stretch | default(false) | bool
          else (hostvars.localhost._aap_evpn_stretch_target
                if hostvars.localhost._aap_evpn_workflow.launch_type | default('') == 'webhook'
-               else aap_evpn_survey_stretches | from_json) }}
+               else aap_evpn_survey_stretches | trim | from_json) }}
     evpn_existing_stretches: "{{ hostvars.localhost._aap_evpn_existing_stretches if evpn_add_stretch | default(false) | bool else [] }}"
     evpn_requested_stretch: "{{ hostvars.localhost._aap_evpn_addition if evpn_add_stretch | default(false) | bool else {} }}"
     evpn_stretch_additions: "{{ hostvars.localhost._aap_evpn_additions if evpn_add_stretch | default(false) | bool else [] }}"
@@ -152,7 +152,7 @@
     - name: Require survey values to match the effective host and shared inventory inputs
       ansible.builtin.assert:
         that:
-          - evpn_transport_type == aap_evpn_survey_transport
+          - evpn_transport_type == aap_evpn_survey_transport | trim
           - evpn_bgp_workload_asn | int == aap_evpn_survey_workload_asn | int
           - >-
             evpn_bgp_max_prefix | default(1000) | int ==
@@ -163,7 +163,7 @@
             evpn_bgp_asn | int == (aap_evpn_survey_onprem_asn if 'onprem' in group_names else aap_evpn_survey_infra_asn) | int
           - >-
             evpn_transport_type != 'wireguard' or
-            evpn_wireguard_tunnel_ip == (aap_evpn_survey_onprem_ip if 'onprem' in group_names else aap_evpn_survey_cloud_ip)
+            evpn_wireguard_tunnel_ip == ((aap_evpn_survey_onprem_ip if 'onprem' in group_names else aap_evpn_survey_cloud_ip) | trim)
         fail_msg: Enter survey values matching reviewed inventory; WireGuard-only questions apply only to WireGuard.
       when:
         - not (evpn_add_stretch | default(false) | bool)
