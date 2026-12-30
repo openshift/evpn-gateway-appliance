@@ -1,6 +1,6 @@
 ---
 # Tear down all AWS infrastructure created by this role.
-# Usage: ansible-playbook playbooks/teardown-aws.yml
+# Usage: ansible-playbook playbooks/teardown_aws.yml
 #
 # The project's CloudFormation stacks go first: they own nearly everything,
 # including the rolled-back stack a failed create leaves behind. The
@@ -63,7 +63,7 @@
       Stack deletion did not finish for
       {{ (_evpn_aws_infra_delete_failed + _evpn_aws_infra_delete_stuck)
          | map(attribute='item') | map(attribute='StackName') | list }}:
-      check the stacks' events for the blocking resources, then rerun teardown-aws.yml.
+      check the stacks' events for the blocking resources, then rerun teardown_aws.yml.
 
 # Runs for every transport so a VPN left by an earlier ipsec run cannot leak
 # or block TGW deletion; it is a no-op when none exists. It is a no-op after

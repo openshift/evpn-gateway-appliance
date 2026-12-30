@@ -48,7 +48,7 @@
       ansible.builtin.command:
         argv: >-
           {{ ['ansible-playbook', '-i', playbook_dir ~ '/../inventory-wireguard.yml',
-             _ega_collection ~ '/playbooks/provision-aws.yml']
+             _ega_collection ~ '/playbooks/provision_aws.yml']
              + ['-e', _ega_wireguard_vars ~ ' evpn_aws_ami=' ~ _ega_ami_id
                 ~ ' evpn_aws_infra_stack_retain=true'] }}
       register: _ega_wg_provision
@@ -303,7 +303,7 @@
           - ansible-playbook
           - -i
           - "{{ playbook_dir }}/../inventory-wireguard.yml"
-          - "{{ _ega_collection }}/playbooks/teardown-aws.yml"
+          - "{{ _ega_collection }}/playbooks/teardown_aws.yml"
           - -e
           - "{{ _ega_wireguard_vars }}"
       register: _ega_wg_teardown
@@ -325,7 +325,7 @@
           - ansible-playbook
           - -i
           - "{{ playbook_dir }}/../inventory-wireguard.yml"
-          - "{{ _ega_collection }}/playbooks/teardown-aws.yml"
+          - "{{ _ega_collection }}/playbooks/teardown_aws.yml"
           - -e
           - "{{ _ega_wireguard_vars }}"
       register: _ega_wg_teardown2
@@ -354,7 +354,7 @@
           ansible.builtin.command:
             argv: >-
               {{ ['ansible-playbook', '-i', playbook_dir ~ '/../inventory-wireguard.yml',
-                 _ega_collection ~ '/playbooks/provision-aws.yml']
+                 _ega_collection ~ '/playbooks/provision_aws.yml']
                  + ['-e', _ega_wireguard_vars ~ ' evpn_aws_ami=' ~ _ega_ami_id] }}
           register: _ega_wg_engine_provision
           changed_when: false
@@ -412,7 +412,7 @@
               - ansible-playbook
               - -i
               - "{{ playbook_dir }}/../inventory-wireguard.yml"
-              - "{{ _ega_collection }}/playbooks/teardown-aws.yml"
+              - "{{ _ega_collection }}/playbooks/teardown_aws.yml"
               - -e
               - "{{ _ega_wireguard_vars }}"
           register: _ega_wg_engine_teardown

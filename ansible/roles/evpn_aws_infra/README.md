@@ -8,7 +8,7 @@ Provisioning creates ONE CloudFormation stack per project — named after the
 project — from
 [`templates/stack.yml.j2`](templates/stack.yml.j2), rendered from the same
 validated inputs. The stack owns every resource: a failed create rolls back,
-and `teardown-aws.yml` deletes the stacks (rolled-back ones included) before
+and `teardown_aws.yml` deletes the stacks (rolled-back ones included) before
 the tag-scoped safety-net sweep. Provisioning is create-only: it refuses when
 a project stack or VPC already exists, and rerunning it never becomes a stack
 update.
@@ -25,7 +25,7 @@ included, because an unretained subnet association would rebind its subnet
 to the empty main table — and the stack is deleted, leaving the tag-swept
 resources under the same operator model as previous implementations. The
 reprovision refusal is then tag-based (project VPCs, both transports), and
-`teardown-aws.yml` sweeps by tag, deleting the explicit route tables before
+`teardown_aws.yml` sweeps by tag, deleting the explicit route tables before
 their VPCs. A failed create still rolls back cleanly, because retention is
 applied only after success; teardown deletes any stack a failed or
 interrupted run left behind.
@@ -33,7 +33,7 @@ interrupted run left behind.
 `evpn_aws_infra_stack_retain: true` opts into the stack-as-lifecycle-owner
 mode: the stack remains after provisioning, reprovisioning refuses while it
 exists, drift is visible through `aws cloudformation detect-stack-drift`,
-and `teardown-aws.yml` deletes it — rolled-back and failed ones included —
+and `teardown_aws.yml` deletes it — rolled-back and failed ones included —
 before the tag-scoped sweep runs as the safety net. A stack update would
 reconcile the template over reality and can revert out-of-band changes; this
 role is create-only and never updates.
@@ -76,7 +76,7 @@ preflight requires distinct customer gateway IPs and inside networks across appl
 (AWS requires inside networks unique per TGW). Each customer gateway uses a project-specific device name to prevent AWS deduplicating gateways across
 projects with the same IP and ASN ([CLI behavior](https://docs.aws.amazon.com/cli/latest/reference/ec2/create-customer-gateway.html)).
 Rerunning provisioning with a project stack or VPN present fails at preflight before anything is created.
-Provisioning creates a new stack on every run, so after any failed run, run teardown-aws.yml first. Adding or removing an appliance needs teardown-aws.yml and
+Provisioning creates a new stack on every run, so after any failed run, run teardown_aws.yml first. Adding or removing an appliance needs teardown_aws.yml and
 a new provisioning run: deploy fails when the project's VPNs don't match the appliances.
 
 For `aws_vpn` the fresh TGW keeps AWS's defaults, which associate and propagate the
@@ -90,7 +90,7 @@ appliance advertises its own `/32` over BGP; `available` means AWS
 provisioning completed, not that IKE/BGP sessions are up.
 
 Each VPN connection and its public IPv4 addresses bill hourly whether or not tunnels come up, so run
-`ansible-playbook playbooks/teardown-aws.yml` after a failed or abandoned run.
+`ansible-playbook playbooks/teardown_aws.yml` after a failed or abandoned run.
 
 ## Read-only VPN handoff (`tasks_from: vpn_handoff`)
 

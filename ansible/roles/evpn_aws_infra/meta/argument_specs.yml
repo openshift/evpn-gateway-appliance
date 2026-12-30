@@ -45,7 +45,7 @@ argument_specs:
         default: false
         description: >-
           CloudFormation stack lifecycle. The stack name is always derived from the project
-          name. True: the stack is kept as the lifecycle owner — teardown-aws.yml deletes it,
+          name. True: the stack is kept as the lifecycle owner — teardown_aws.yml deletes it,
           and reprovisioning refuses while it exists. False (default): the stack is only a
           provisioning engine — after a successful create its resources are marked
           DeletionPolicy: Retain and the stack is deleted, leaving tag-swept resources (the

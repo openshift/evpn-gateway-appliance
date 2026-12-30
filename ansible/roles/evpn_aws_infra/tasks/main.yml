@@ -18,7 +18,7 @@
 # stack already exists (tasks/stacks.yml), because amazon.aws.cloudformation
 # would converge a repeated create into an update — nobody should provision
 # twice over the same project without tearing down first. A failed create
-# rolls back; teardown-aws.yml then deletes the rolled-back stack.
+# rolls back; teardown_aws.yml then deletes the rolled-back stack.
 # ═══════════════════════════════════════════════════════════════════════
 
 - name: Validate AWS provisioning inputs
@@ -52,7 +52,7 @@
     that: _evpn_aws_infra_project_stacks | length == 0
     fail_msg: >-
       A project stack already exists ({{ _evpn_aws_infra_project_stacks | map(attribute='StackName') | join(', ') }});
-      run teardown-aws.yml first before provisioning new VPCs and a TGW.
+      run teardown_aws.yml first before provisioning new VPCs and a TGW.
 
 - name: Find existing project VPCs
   amazon.aws.ec2_vpc_net_info:
@@ -68,7 +68,7 @@
   ansible.builtin.assert:
     that: _evpn_aws_infra_vpc_preflight_lookup.vpcs | length == 0
     fail_msg: >-
-      A project VPC already exists; run teardown-aws.yml first before
+      A project VPC already exists; run teardown_aws.yml first before
       provisioning new VPCs and a TGW.
 
 # ── Look up AMI ─────────────────────────────────────────────────────
@@ -172,7 +172,7 @@
       {{ _evpn_aws_infra_stack_create.msg | default('') }}
       {{ _evpn_aws_infra_stack_create.exception | default('') }}
       failed resources: {{ _evpn_aws_infra_failed_resources }}.
-      Run teardown-aws.yml before provisioning again.
+      Run teardown_aws.yml before provisioning again.
 
 # ── Read the stack back ────────────────────────────────────────────
 - name: Set the stack output facts
@@ -334,7 +334,7 @@
       - _evpn_aws_infra_appliance_tunnels | map(attribute='cidr') | sort == item.tunnel_inside_cidrs | sort
     fail_msg: >-
       {{ item.customer_gateway_ip }}: AWS did not return both requested VPN tunnels; run
-      teardown-aws.yml and provision again.
+      teardown_aws.yml and provision again.
   vars:
     _evpn_aws_infra_appliance_tunnels: >-
       {{ _evpn_aws_infra_vpn_tunnels | selectattr('ip', 'equalto', item.customer_gateway_ip) | list }}
@@ -354,7 +354,7 @@
         _evpn_aws_infra_vpn_pinned_options
     fail_msg: >-
       {{ item.ip }} ({{ item.cidr }}): AWS did not apply the requested VPN tunnel options;
-      run teardown-aws.yml and provision again.
+      run teardown_aws.yml and provision again.
   when: evpn_transport_type == 'aws_vpn'
   loop: "{{ _evpn_aws_infra_vpn_tunnels }}"
   loop_control:
@@ -421,7 +421,7 @@
       {{ _evpn_aws_infra_stack_retain_update.output | default('') }}
       {{ _evpn_aws_infra_stack_retain_update.msg | default('') }}
       {{ _evpn_aws_infra_stack_retain_update.exception | default('') }};
-      refusing to delete the stack. Run teardown-aws.yml, then provision again.
+      refusing to delete the stack. Run teardown_aws.yml, then provision again.
   when: not _evpn_aws_infra_stack_keep
 
 - name: Delete the provisioning stack
@@ -441,5 +441,5 @@
       {{ _evpn_aws_infra_stack_retire.output | default('') }}
       {{ _evpn_aws_infra_stack_retire.msg | default('') }}
       {{ _evpn_aws_infra_stack_retire.exception | default('') }};
-      check the stack's events, then rerun teardown-aws.yml.
+      check the stack's events, then rerun teardown_aws.yml.
   when: not _evpn_aws_infra_stack_keep

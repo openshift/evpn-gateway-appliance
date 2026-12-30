@@ -51,7 +51,7 @@
           ansible.builtin.command:
             argv: >-
               {{ ['ansible-playbook', '-i', playbook_dir ~ '/../inventory-ipsec.yml',
-                 _ega_collection ~ '/playbooks/provision-aws.yml']
+                 _ega_collection ~ '/playbooks/provision_aws.yml']
                  + ['-e', _ega_vpn_vars ~ ' evpn_aws_ami=ami-000000000000000000'
                     ~ ' evpn_aws_infra_stack_retain=true'] }}
           register: _ega_fault_provision
@@ -96,7 +96,7 @@
               - ansible-playbook
               - -i
               - "{{ playbook_dir }}/../inventory-teardown.yml"
-              - "{{ _ega_collection }}/playbooks/teardown-aws.yml"
+              - "{{ _ega_collection }}/playbooks/teardown_aws.yml"
               - -e
               - "{{ _ega_vpn_vars }}"
           register: _ega_fault_teardown
@@ -122,7 +122,7 @@
           ansible.builtin.command:
             argv: >-
               {{ ['ansible-playbook', '-i', playbook_dir ~ '/../inventory-ipsec.yml',
-                 _ega_collection ~ '/playbooks/provision-aws.yml']
+                 _ega_collection ~ '/playbooks/provision_aws.yml']
                  + ['-e', _ega_vpn_vars ~ ' evpn_aws_ami=' ~ _ega_ami_id
                     ~ ' evpn_aws_infra_stack_retain=true'] }}
           register: _ega_reprovision
@@ -144,7 +144,7 @@
               - ansible-playbook
               - -i
               - "{{ playbook_dir }}/../inventory-ipsec.yml"
-              - "{{ _ega_collection }}/playbooks/teardown-aws.yml"
+              - "{{ _ega_collection }}/playbooks/teardown_aws.yml"
               - -e
               - "{{ _ega_vpn_vars }}"
           register: _ega_repro_teardown

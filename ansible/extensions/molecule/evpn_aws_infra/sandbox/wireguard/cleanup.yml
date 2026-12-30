@@ -49,7 +49,7 @@
           - ansible-playbook
           - -i
           - "{{ playbook_dir }}/../inventory-wireguard.yml"
-          - "{{ _ega_collection }}/playbooks/teardown-aws.yml"
+          - "{{ _ega_collection }}/playbooks/teardown_aws.yml"
           - -e
           - >-
             evpn_aws_project_name={{ _ega_wg_project }} evpn_aws_region={{ _ega_region }}
