@@ -1,8 +1,9 @@
 ---
 # Tear down the AWS lab workload (the dual-ENI instance, its SSH address and
-# security groups — everything tagged EGALab under the project). Run this
-# BEFORE the product teardown_aws.yml: the workload's ENIs sit in the stack's
-# subnets, so the stack teardown would block on them.
+# security groups — everything tagged EGALab under the project) and the run's
+# EC2 key pair (imported by the prepare entry point). Run this BEFORE the
+# product teardown_aws.yml: the workload's ENIs sit in the stack's subnets, so
+# the stack teardown would block on them.
 - name: Tear down the AWS lab workload
   hosts: localhost
   connection: local

@@ -47,3 +47,11 @@
     state: absent
   loop: "{{ _evpn_aws_workload_security_groups.security_groups }}"
 
+- name: Delete the run's EC2 key pair
+  # The prepare entry point imported it; close the lifecycle with the rest of
+  # the run's state. Best-effort: a pair that is already gone (re-run teardown)
+  # must not fail the sweep.
+  ansible.builtin.command:
+    argv: [aws, ec2, delete-key-pair, --region, "{{ evpn_aws_region }}", --key-name, "{{ evpn_aws_ssh_key_name }}"]
+  failed_when: false
+  changed_when: true

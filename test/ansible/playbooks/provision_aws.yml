@@ -1,6 +1,12 @@
 ---
-# Provision the AWS side of the lab run: the workload instance,
-# controller-driven through evpn_aws_emulated's default entry point.
+# Provision the AWS side of the lab run in one step: the workload instance
+# (controller-driven, evpn_aws_emulated's default entry point) and the FRR
+# runtime on both cloud hosts (relay and workload, run on the hosts
+# themselves via the emulated_payload entry point). Two plays because the halves
+# have different host affinity — the workload provisioning needs the
+# controller's local connection and AWS credentials, emulated_payload runs on
+# the cloud hosts; the workload host joins the second play through the
+# provisioning play's add_host.
 - name: Provision the lab workload instance
   hosts: localhost
   connection: local
@@ -16,3 +22,13 @@
     - name: Provision the lab workload instance
       ansible.builtin.include_role:
         name: network.evpn_gateway_test.evpn_aws_emulated
+
+- name: Install the FRR runtime (emulated_payload)
+  hosts: cloud_infra:cloud_workload
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Install the FRR runtime (emulated_payload)
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_aws_emulated
+        tasks_from: emulated_payload

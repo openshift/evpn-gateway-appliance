@@ -24,6 +24,11 @@
 #       scratch root; each scenario gets its own subdirectory [default: /tmp/ega/work]
 # EGA_TOPOLOGY, EGA_INVENTORY and EGA_PLAYBOOKS come from the scenario definition files,
 # not from the caller's environment (this entrypoint unsets a leaked EGA_TOPOLOGY).
+# EGA_DESTROY_PLAYBOOKS_N is also scenario-defined: the count of trailing EGA_PLAYBOOKS
+# entries that are the scenario's destroy-phase (teardown) playbooks. With
+# EGA_STAGE=deploy the trailing entries are dropped; with EGA_STAGE=destroy exactly
+# those playbooks run (with the deploy run's staged inventory) before the lab
+# teardown. Otherwise every playbook runs as listed.
 set -euo pipefail
 
 self_dir="$(cd "$(dirname "$0")" && pwd)"
@@ -49,18 +54,49 @@ export CONTAINERLAB_RUNTIME="podman"
 # Run a collection playbook from the execution environment, the same artifact AAP runs.
 # Launch it as a sibling on the host runtime through the mounted socket. run.sh mounts
 # the work dir at the same path here and on the host so the EE can bind the staged files.
-ee_playbook() {
+# Environment forwarding: KUBECONFIG (kind scenarios) explicitly, plus every EGA_* and
+# AWS_* variable this container received (run.sh imports the AWS_* context only under
+# EGA_AWS_IMPORT).
+ee_run_playbook() {
 	local pb="$1"
+	local fwd_env=()
+	local name
+	for name in "${!EGA_@}" "${!AWS_@}"; do
+		fwd_env+=(-e "$name=${!name}")
+	done
+	# The key is the lane's ephemeral one. On the destroy path it does not exist
+	# yet (cleanup runs before keygen) and the destroy-phase playbooks target
+	# localhost, so the extra var is simply omitted.
+	local ssh_args=()
+	if [ -n "${ssh_key:-}" ]; then
+		ssh_args=(-e "ansible_ssh_private_key_file=${ssh_key}")
+	fi
 	echo ">> ansible-playbook ${pb} (via execution environment: $EGA_EE_IMAGE)"
 	podman-remote --url "unix://${EGA_RUNTIME_SOCK}" run --rm --net=host --user 0 \
 		-v "${EGA_WORK_DIR}:${EGA_WORK_DIR}:Z" \
 		-e ANSIBLE_HOST_KEY_CHECKING=False \
 		-e "KUBECONFIG=${EGA_WORK_DIR}/kubeconfig" \
+		"${fwd_env[@]}" \
 		-w "${lab_dir}" \
 		"$EGA_EE_IMAGE" \
-		ansible-playbook -i "${lab_dir}/inventory/hosts.yml" \
+		ansible-playbook -i "${lab_dir}/inventory/" \
 			"$pb" \
-			-u root --private-key "$ssh_key" 2>&1 | tee -a "${lab_dir}/ansible.log"
+			"${ssh_args[@]}" 2>&1 | tee -a "${lab_dir}/ansible.log"
+}
+
+# Run EGA_PLAYBOOKS entries [m, n) (0-based, half-open) through the execution
+# environment. first == last is a no-op. Stops at the first failure and
+# returns its status: the main sequence calls this bare (a failure fails the
+# scenario there), while an explicit destroy tolerates it in cleanup
+# (|| cleanup_rc=$?). No stage or name logic here — the caller derives the
+# range.
+ee_run_playbooks_m_to_n() {
+	local from="$1" to="$2"
+	local i rc=0
+	for (( i = from; i < to; i++ )); do
+		ee_run_playbook "${playbooks[i]}" || { rc=$?; break; }
+	done
+	return "$rc"
 }
 
 # A subshell keeps scenario defaults, exports, cwd and the EXIT trap from leaking into
@@ -81,6 +117,21 @@ run_scenario() (
 	: "${EGA_TOPOLOGY:?scenario did not define EGA_TOPOLOGY}"
 	: "${EGA_INVENTORY:?scenario did not define EGA_INVENTORY}"
 	: "${EGA_PLAYBOOKS:?scenario did not define EGA_PLAYBOOKS}"
+	# Parsed before anything runs: the destroy path reads the array long before
+	# the playbook loop is reached.
+	read -r -a playbooks <<< "$EGA_PLAYBOOKS"
+	if (( ${EGA_DESTROY_PLAYBOOKS_N:-0} > ${#playbooks[@]} )); then
+		echo "error: EGA_DESTROY_PLAYBOOKS_N (${EGA_DESTROY_PLAYBOOKS_N:-0}) exceeds the playbook count (${#playbooks[@]})" >&2
+		exit 2
+	fi
+	# The stage's run range [ega_playbooks_first, ega_playbooks_last).
+	ega_playbooks_first=0
+	ega_playbooks_last="${#playbooks[@]}"
+	if [ "$stage" = deploy ]; then
+		ega_playbooks_last=$(( ${#playbooks[@]} - ${EGA_DESTROY_PLAYBOOKS_N:-0} ))
+	elif [ "$stage" = destroy ]; then
+		ega_playbooks_first=$(( ${#playbooks[@]} - ${EGA_DESTROY_PLAYBOOKS_N:-0} ))
+	fi
 	export EGA_WORK_DIR="${EGA_WORK_DIR}/${scenario}"
 	export EGA_ARTIFACT_DIR="${EGA_ARTIFACT_DIR}/${scenario}"
 
@@ -129,8 +180,10 @@ run_scenario() (
 		return "$cleanup_rc"
 	}
 	if [ "$stage" = destroy ]; then
-		cleanup
-		exit 0
+		destroy_rc=0
+		ee_run_playbooks_m_to_n "$ega_playbooks_first" "$ega_playbooks_last" || destroy_rc=$?
+		cleanup || destroy_rc=$?
+		exit "$destroy_rc"
 	fi
 	# Cleanup preserves the scenario's status when it failed; a cleanup failure
 	# after a successful scenario fails the scenario. On every exit, including a
@@ -180,16 +233,9 @@ run_scenario() (
 	rm -rf "${lab_dir}/inventory"
 	cp -rL "$inventory_src" "${lab_dir}/inventory"
 
-	# Each scenario owns its ordered setup, deploy and validation playbooks.
-	read -r -a playbooks <<< "$EGA_PLAYBOOKS"
-	for playbook in "${playbooks[@]}"; do
-		# deploy leaves the lab up for inspection, so it skips the product teardown and its checks.
-		if [ "$stage" = deploy ] && [[ "$playbook" == *.teardown || "$playbook" == *.teardown_check ]]; then
-			echo ">> stage=deploy; skipping ${playbook}"
-			continue
-		fi
-		ee_playbook "$playbook"
-	done
+	# Each scenario owns its ordered setup, deploy and validation playbooks;
+	# the stage's range was derived up front.
+	ee_run_playbooks_m_to_n "$ega_playbooks_first" "$ega_playbooks_last"
 	echo ">> scenario ${scenario} complete"
 )
 
@@ -205,7 +251,13 @@ else
 	scenarios=()
 	for scenario_file in "${self_dir}/scenarios/"*.env; do
 		scenario="${scenario_file##*/}"
-		scenarios+=("${scenario%.env}")
+		scenario="${scenario%.env}"
+		# The live-AWS scenario provisions real, billed resources: like the
+		# molecule lane's sandbox scenarios, it never runs implicitly — it runs
+		# only when named in EGA_SCENARIOS. Keep this list in sync when a
+		# live-AWS scenario is added under scenarios/.
+		[ "$scenario" = "aws-wireguard" ] && continue
+		scenarios+=("${scenario}")
 	done
 fi
 if [ "${#scenarios[@]}" -eq 0 ]; then

@@ -31,13 +31,14 @@
 #       host dir mounted at the same path inside for the lane's working files
 #       [default: /tmp/ega/work]
 #
-# AWS-scenario inputs (specific to the AWS lifecycle scenarios):
+# AWS-scenario inputs (specific to the live-AWS scenarios: the sandbox Molecule
+# scenarios and the aws-wireguard e2e scenario):
 #   EGA_AWS_IMPORT
 #       set to import the ambient AWS_* context into the container: every AWS_* variable
 #       in the environment is forwarded as-is (the tester's credential context, for
 #       example from `aws configure export-credentials --format env`). Unset, nothing
-#       AWS-related is forwarded. The same flag is the scenarios' live-AWS
-#       opt-in: their create phase refuses to run without it.
+#       AWS-related is forwarded: the Molecule scenarios' create phase refuses without
+#       it, and the e2e scenario's AWS playbooks then fail on missing credentials.
 set -euo pipefail
 
 EGA_E2E_IMAGE="${EGA_E2E_IMAGE:-localhost/evpn-gateway-appliance-ci:local}"

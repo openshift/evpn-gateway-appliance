@@ -1,0 +1,65 @@
+---
+# Shared fabric config for the live-AWS e2e: the collection's shared values
+# plus this scenario's AWS run inputs. See test/e2e/README.md ("AWS sandbox
+# e2e") for the scenario itself.
+
+evpn_transport_type: wireguard
+evpn_transport_mtu_mode: unsafe
+evpn_wireguard_port: 51820
+
+evpn_bgp_workload_asn: 65200
+
+# Also the appliance's WireGuard AllowedIPs: both VPC CIDRs ride the tunnel.
+evpn_aws_infra_vpc_cidr: 10.100.0.0/16
+evpn_aws_workload_vpc_cidr: 10.200.0.0/16
+
+evpn_stretches:
+  - vlan: 100
+    name: production
+    subnet: 10.42.1.0/24
+    onprem_gateway: 10.42.1.1
+
+  - vlan: 200
+    name: staging
+    subnet: 10.42.2.0/24
+    onprem_gateway: 10.42.2.1
+
+  - vlan: 300
+    name: management
+    subnet: 10.42.3.0/24
+    onprem_gateway: 10.42.3.1
+
+# The transport crosses the public internet.
+evpn_preflight_accept_internet_mode_limits: true
+evpn_preflight_workload_mtu: 1300
+
+# ── AWS run inputs ──────────────────────────────────────────────────────────
+# Fixed names: provisioning refuses while a project of this name exists, so a
+# leftover must be torn down first.
+evpn_aws_project_name: ega-e2e-wg
+evpn_aws_ssh_key_name: ega-e2e-key
+# Stack-retained mode: teardown_aws deletes the stack and everything it owns.
+evpn_aws_infra_stack_retain: true
+# eu-west-1 when neither AWS_DEFAULT_REGION nor AWS_REGION is set.
+evpn_aws_region: >-
+  {{ lookup('ansible.builtin.env', 'AWS_DEFAULT_REGION')
+     | default(lookup('ansible.builtin.env', 'AWS_REGION'), true)
+     | default('eu-west-1', true) }}
+# SSH and WireGuard ingress open to every source.
+evpn_aws_admin_cidrs: ["0.0.0.0/0"]
+# FRR image the evpn_aws_emulated role's emulated_payload entry point installs
+# on the cloud hosts; must be publicly pullable.
+evpn_aws_emulated_frr_image: quay.io/frrouting/frr:10.7.1
+
+# The workload instance runs the standalone VTEP (network.evpn_gateway_test's
+# deploy_workload.yml, same as the emulated scenario), so the workload-strict
+# health assertions stay on: remote VTEPs per VNI, BGP to the workload.
+evpn_health_check_workload: true
+evpn_test_workload_gateway_ips:
+  production: 10.42.1.2
+  staging: 10.42.2.2
+  management: 10.42.3.2
+
+# frr-metrics.service needs an FRR payload with --disable-metrics-auth
+# (openshift/frr#149); the default FRR_IMAGE predates it.
+evpn_monitoring_frr_exporter: false

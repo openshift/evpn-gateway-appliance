@@ -101,8 +101,14 @@ cleanup() {
     rm -rf "${WORK}"
     # Leave the artifact dir (/tmp/ega/artifact): it is the collected output locally, and already
     # copied back from a remote target. The rest under /tmp/ega is scratch (the extracted source
-    # and the work dir, which holds the throwaway key).
-    local teardown='podman rm -f mirror >/dev/null 2>&1 || true; rm -rf /tmp/ega/build /tmp/ega/work /tmp/ega/empty-auth.json /etc/containers/registries.conf.d/99-local.conf'
+    # and the work dir) — except the work dir in deploy stage: the lab is left up for inspection,
+    # and the work dir holds the ephemeral SSH key and the staged inventory with the lab's
+    # addresses, so it must survive this exit. A later EGA_STAGE=destroy wipes it then.
+    local work_rm='rm -rf /tmp/ega/work'
+    if [[ "${EGA_STAGE:-full}" = deploy ]]; then
+        work_rm='true'
+    fi
+    local teardown="podman rm -f mirror >/dev/null 2>&1 || true; rm -rf /tmp/ega/build /tmp/ega/empty-auth.json /etc/containers/registries.conf.d/99-local.conf; ${work_rm}"
     if [[ -n "${SSH_REMOTE:-}" ]]; then
         # shellcheck disable=SC2029 # client-side expansion is intended; the remote shell gets the final path
         ssh "${ssh_opts[@]}" "${SSH_REMOTE}" "rm -rf '${WORK}'; sudo sh -c '${teardown}'" >/dev/null 2>&1 || true
