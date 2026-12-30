@@ -5,7 +5,27 @@
 # molecule cannot create it from a nested, rootless Prow container — which is why this lane rides the
 # same rootful VM substrate as the e2e lane.
 #
-# EGA_SCENARIOS selects comma-separated Molecule scenario names; unset or empty runs all.
+# The variables this entrypoint and its scenarios consume (the lane forwards every EGA_*
+# variable without enumerating them):
+#   EGA_NODE_IMAGE
+#       appliance image the delegated create runs as the instance (required)
+#   EGA_RUNTIME_SOCK
+#       rootful podman socket; container create/exec go through it (required)
+#   EGA_SCENARIOS
+#       comma-separated Molecule scenario names; unset or empty runs all
+#       scenarios except the AWS sandbox ones, which run only when named
+#   EGA_WORK_DIR
+#       host-visible work mount holding the scenarios' per-run state (required; the
+#       sandbox scenarios record their state under it)
+#
+# AWS-scenario inputs (the sandbox scenarios):
+#   EGA_AWS_IMPORT
+#       The live-AWS opt-in: the sandbox scenarios refuse to run without it,
+#       and a no-selector run never selects them — they run only when named
+#       in EGA_SCENARIOS. They need nothing but the tester's AWS context —
+#       each run creates its own key pair and lets the role default the AMI —
+#       and through run.sh the same flag carries every AWS_* variable in the
+#       environment into the container; unset, nothing AWS-related travels.
 set -euo pipefail
 
 : "${EGA_NODE_IMAGE:?}"    # appliance image the delegated create runs as the instance
@@ -38,7 +58,15 @@ export ANSIBLE_COLLECTIONS_PATH="${col_root}:/usr/share/ansible/collections"
 cd "${work}/ansible"
 
 if [ -z "${EGA_SCENARIOS:-}" ]; then
-	exec molecule test --all
+	# The AWS sandbox scenarios provision billed, live-AWS resources: they
+	# run only when explicitly named in EGA_SCENARIOS (EGA_AWS_IMPORT then
+	# carries the tester's credential context), so the no-selector default
+	# excludes them. Keep this list in sync when a scenario is added under
+	# evpn_aws_infra/sandbox/.
+	exec molecule test --all \
+		--exclude evpn_aws_infra/sandbox/wireguard \
+		--exclude evpn_aws_infra/sandbox/vpn \
+		--exclude evpn_aws_infra/sandbox/fault
 fi
 IFS=, read -r -a scenarios <<< "$EGA_SCENARIOS"
 args=()

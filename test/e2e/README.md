@@ -199,11 +199,10 @@ of its own and builds nothing. `run_remote.sh` is what builds and stages those i
 - `EGA_E2E_SRC` — bind a repo checkout over the image's baked `/src` for live dev (default
   unset → use the baked `/src`; the image is the artifact under test in CI).
 - `EGA_RUNTIME_SOCK` — host podman socket (default `/run/podman/podman.sock`).
-
 `EGA_E2E_IMAGE`, `EGA_NODE_IMAGE` and `EGA_EE_IMAGE` default to the tags `make` stamps on
 locally-built images (`make ci-image` / `ee-image` / `nested-ci-appliance-image`), so once
-you've built them locally you can run `run.sh` without setting any of those three. CI, where the
-images are registry pullspecs/digests, sets them explicitly.
+you've built them locally you can run `run.sh` without setting any of those three. CI, where
+the images are registry pullspecs/digests, sets them explicitly.
 
 ### Usage
 
@@ -358,7 +357,32 @@ test/e2e/run_molecule.sh
 Scenarios live under `ansible/extensions/molecule/` (see the Layout above). Set `EGA_SCENARIOS`
 to one nested path or a comma-separated list, for example
 `EGA_SCENARIOS=evpn_onprem_appliance/nm_networking/default,evpn_onprem_appliance/nm_networking/modify`.
-Unset or empty runs all scenarios. The Molecule lane does not use `EGA_STAGE`.
+Unset or empty runs all scenarios except the AWS sandbox ones, which run only when explicitly
+named (see the AWS section below). The Molecule lane does not use `EGA_STAGE`.
+
+### AWS sandbox scenarios (`evpn_aws_infra/sandbox/*`)
+
+Controller-only AWS lifecycle lane against live AWS with the tester's own credentials — no
+appliance container, a platform only in the Molecule bookkeeping sense (see the scenarios'
+README for the run model). Three sibling scenarios — `wireguard`, `vpn` and `fault` — each a
+full Molecule scenario with its own per-run state, so a lane run selects exactly the cases it
+needs: narrow to one or a comma-separated list, for example
+`EGA_SCENARIOS=evpn_aws_infra/sandbox/vpn,evpn_aws_infra/sandbox/fault`.
+
+```bash
+# credentials as env vars, e.g. from `aws configure export-credentials --format env`:
+export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... AWS_SESSION_TOKEN=... AWS_REGION=eu-west-3
+EGA_AWS_IMPORT=1 \
+EGA_SCENARIOS=evpn_aws_infra/sandbox/wireguard FRR_IMAGE=<frr> NODE_EXPORTER_IMAGE=<ne> \
+test/e2e/run_molecule.sh
+```
+
+The scenarios run only when explicitly named in `EGA_SCENARIOS` — a no-selector run excludes
+them — and `EGA_AWS_IMPORT=1` is the explicit live-AWS opt-in: they refuse to run without it,
+and the same flag makes the lane carry every `AWS_*` variable in the environment (the tester's
+exported credential context) into the container; unset, nothing AWS-related travels. `cleanup` tears the project down through the real teardown
+playbook and asserts emptiness on the success path and after a failed case (molecule runs
+cleanup+destroy on failure); `destroy` keeps the run record.
 
 The `deploy/teardown` scenario deploys the on-prem appliance and relay, then
 invokes the shipped teardown playbook twice. An inventory-only workload peer

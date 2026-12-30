@@ -1,0 +1,11 @@
+---
+# Final phase assertion: the case must have left the project empty.
+- name: Verify the failed-create lifecycle outcome
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Assert the VPN project is empty
+      vars:
+        _ega_project: "{{ _ega_vpn_project }}"
+      ansible.builtin.include_tasks: ../assert-empty.yml

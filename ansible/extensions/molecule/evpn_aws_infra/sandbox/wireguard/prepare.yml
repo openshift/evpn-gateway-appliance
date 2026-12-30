@@ -1,0 +1,57 @@
+---
+# Seed the scenario: create the run's EC2 key pair in the tester's account
+# BEFORE converge spends money, so a permission gap fails in seconds here
+# rather than mid-case.
+- name: Seed the wireguard AWS sandbox run
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Create the sandbox key pair
+      # The scenario owns its key pair: nothing logs into the routers (the
+      # ssh_wait waits only probe them), so the private half is discarded —
+      # the instances only need a key pair that exists. The per-run name
+      # cannot collide with a stale pair from a hard-killed run.
+      ansible.builtin.command:
+        argv:
+          - aws
+          - ec2
+          - create-key-pair
+          - --region
+          - "{{ _ega_region }}"
+          - --key-name
+          - "{{ _ega_key_name }}"
+          - --query
+          - KeyMaterial
+          - --output
+          - text
+      # create-key-pair refuses to recreate an existing pair; accept both
+      # outcomes and verify separately.
+      changed_when: _ega_sandbox_key_create.rc == 0
+      failed_when: false
+      no_log: true
+      register: _ega_sandbox_key_create
+
+    - name: Require the sandbox key pair to exist
+      ansible.builtin.command:
+        argv:
+          - aws
+          - ec2
+          - describe-key-pairs
+          - --region
+          - "{{ _ega_region }}"
+          - --key-names
+          - "{{ _ega_key_name }}"
+          - --query
+          - "KeyPairs[0].KeyName"
+          - --output
+          - text
+      changed_when: false
+      register: _ega_sandbox_key_check
+
+    - name: Assert the sandbox key pair exists
+      ansible.builtin.assert:
+        that: _ega_sandbox_key_check.stdout | trim == _ega_key_name
+        fail_msg: >-
+          The scenario could not create its key pair {{ _ega_key_name }} in {{ _ega_region }};
+          check the credentials' ec2:CreateKeyPair permission.

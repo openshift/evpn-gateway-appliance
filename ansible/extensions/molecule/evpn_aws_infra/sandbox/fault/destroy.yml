@@ -1,0 +1,22 @@
+---
+# Molecule's destroy phase. Runs on the success path (last step of the
+# sequence), on molecule's own failure path (destroy=always), and from the
+# entrypoint's best-effort fallback after a failed cleanup phase — so it
+# must tolerate missing state (a partial create) and stay idempotent.
+#
+# There is no platform to remove. The run record is deliberately KEPT — it
+# names the account, region and project names a hard kill may have left
+# provisioned, so manual cleanup stays possible after this phase. Cleanup
+# (the phase before this one) already tore the project down through the
+# real teardown playbook.
+- name: Keep the fault run record
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Keep the sandbox run record
+      ansible.builtin.debug:
+        msg: >-
+          Sandbox run record kept at {{ _ega_state_file }} (and the archived copy
+          under {{ _ega_run_dir }}): it names the projects and account to check if
+          anything survived a hard kill. Cleanup already tore the project down.

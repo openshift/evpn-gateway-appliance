@@ -1,0 +1,434 @@
+---
+# The WireGuard lifecycle case (see ../README.md): provision the project with
+# the stack kept as the lifecycle owner, read the provisioned state back
+# through the real APIs, parse the generated inventory and match it against
+# the API state, tear the project down twice (the second run must be a clean
+# no-op), then run the engine-mode subcycle: reprovision without keeping the
+# stack, require the stack gone while the resources remain, and tear the
+# tag-swept remains down through the sweep.
+#
+# The child playbooks run against a scratch copy of the collection, so the
+# generated inventory and role facts never touch the checkout. Every AWS call
+# goes to live AWS through the tester's own credential chain, and the
+# appliance SSH readiness waits (tag ssh_wait) run for real: the admin CIDR
+# is open and the instances are real.
+
+- name: WireGuard AWS lifecycle case
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    _ega_collection: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/ega-collection"
+    # Extra vars for every child playbook run: the state-derived project
+    # name, region, key pair, admin CIDR and AMI keep the runs
+    # self-sufficient (the role defaults the AMI through when unset). The
+    # stack mode rides along per invocation: the main cycle sets
+    # evpn_aws_infra_stack_retain=true (the stack is kept as the lifecycle
+    # owner, and the teardowns delete it with everything it owns); the engine
+    # subcycle leaves it unset, exercising the role's default
+    # provisioning-engine mode (retain the resources, delete the stack) and
+    # the sweep teardown of the tag-swept remains.
+    _ega_wireguard_vars: >-
+      evpn_aws_project_name={{ _ega_wg_project }} evpn_aws_region={{ _ega_region }}
+      evpn_aws_ssh_key_name={{ _ega_key_name }} evpn_aws_admin_cidr={{ _ega_admin_cidr }}
+  environment:
+    ANSIBLE_ROLES_PATH: "{{ _ega_collection }}/roles"
+    ANSIBLE_NOCOLOR: "1"
+  tasks:
+    - name: Copy the collection for scratch provisioning writes
+      ansible.builtin.command:
+        argv:
+          - cp
+          - -a
+          - "{{ playbook_dir }}/../../../../../."
+          - "{{ _ega_collection }}"
+      changed_when: false
+
+    - name: Provision with WireGuard
+      ansible.builtin.command:
+        argv: >-
+          {{ ['ansible-playbook', '-i', playbook_dir ~ '/../inventory-wireguard.yml',
+             _ega_collection ~ '/playbooks/provision-aws.yml']
+             + ['-e', _ega_wireguard_vars ~ ' evpn_aws_ami=' ~ _ega_ami_id
+                ~ ' evpn_aws_infra_stack_retain=true'] }}
+      register: _ega_wg_provision
+      changed_when: false
+      failed_when: false
+
+    - name: Require WireGuard provisioning to succeed
+      ansible.builtin.assert:
+        that: _ega_wg_provision.rc == 0
+        fail_msg: >-
+          WireGuard provisioning failed (rc {{ _ega_wg_provision.rc }}):
+          {{ (_ega_wg_provision.stdout_lines | default([]))[-20:] | join('\n') }}
+          --- stderr ---
+          {{ (_ega_wg_provision.stderr_lines | default([]))[-20:] | join('\n') }}
+
+    - name: Read the WireGuard project's VPCs
+      amazon.aws.ec2_vpc_net_info:
+        region: "{{ _ega_region }}"
+        filters:
+          "tag:Project": "{{ _ega_wg_project }}"
+      register: _ega_wg_vpcs
+
+    - name: Read the WireGuard project's instances
+      amazon.aws.ec2_instance_info:
+        region: "{{ _ega_region }}"
+        filters:
+          "tag:Project": "{{ _ega_wg_project }}"
+          instance-state-name: [running]
+      register: _ega_wg_instances
+
+    - name: Read the WireGuard project's TGW
+      amazon.aws.ec2_transit_gateway_info:
+        region: "{{ _ega_region }}"
+        filters:
+          "tag:Project": "{{ _ega_wg_project }}"
+      register: _ega_wg_tgw
+
+    - name: Require the provisioned VPCs
+      ansible.builtin.assert:
+        that:
+          - _ega_wg_vpcs.vpcs | selectattr('cidr_block', 'equalto', '10.100.0.0/16') | list | length == 1
+          - _ega_wg_vpcs.vpcs | selectattr('cidr_block', 'equalto', '10.200.0.0/16') | list | length == 1
+        fail_msg: Expected one infra VPC (10.100.0.0/16) and one workload VPC (10.200.0.0/16).
+
+    - name: Read the WireGuard project's subnets
+      amazon.aws.ec2_vpc_subnet_info:
+        region: "{{ _ega_region }}"
+        filters:
+          "tag:Project": "{{ _ega_wg_project }}"
+      register: _ega_wg_subnets
+
+    - name: Require the provisioned routers
+      ansible.builtin.assert:
+        that:
+          - _ega_wg_instances.instances | length == 2
+          - _ega_wg_instances.instances | selectattr('source_dest_check', 'equalto', false) | list | length == 2
+          - _ega_wg_instances.instances | map(attribute='public_ip_address') | select('defined') | list | length == 2
+          - _ega_wg_instances.instances | map(attribute='private_ip_address') | select('defined') | list | length == 2
+          - _ega_wg_instances.instances | map(attribute='key_name') | select('equalto', _ega_key_name) | list | length == 2
+        fail_msg: The two routers are not running with public/private addresses, the run's key and source/dest check disabled.
+
+    - name: Find the route table serving the Infra subnet
+      ansible.builtin.include_tasks: ../serving-route-table.yml
+      vars:
+        _ega_rt_vpc_id: "{{ _ega_wg_vpcs.vpcs | selectattr('cidr_block', 'equalto', '10.100.0.0/16') | map(attribute='id') | first }}"
+        _ega_rt_subnet_id: "{{ _ega_wg_subnets.subnets | selectattr('vpc_id', 'equalto', _ega_rt_vpc_id) | map(attribute='id') | first }}"
+
+    - name: Set the Infra route-table facts
+      ansible.builtin.set_fact:
+        _ega_wg_infra_routes: >-
+          {{ _ega_rt_lookup.route_tables | selectattr('route_table_id', 'equalto', _ega_serving_rt_id)
+             | map(attribute='routes') | first }}
+
+    - name: Find the route table serving the Workload subnet
+      ansible.builtin.include_tasks: ../serving-route-table.yml
+      vars:
+        _ega_rt_vpc_id: "{{ _ega_wg_vpcs.vpcs | selectattr('cidr_block', 'equalto', '10.200.0.0/16') | map(attribute='id') | first }}"
+        _ega_rt_subnet_id: "{{ _ega_wg_subnets.subnets | selectattr('vpc_id', 'equalto', _ega_rt_vpc_id) | map(attribute='id') | first }}"
+
+    - name: Set the Workload route-table facts
+      ansible.builtin.set_fact:
+        _ega_wg_workload_routes: >-
+          {{ _ega_rt_lookup.route_tables | selectattr('route_table_id', 'equalto', _ega_serving_rt_id)
+             | map(attribute='routes') | first }}
+
+    - name: Require the WireGuard route tables
+      vars:
+        _ega_infra_routes: "{{ _ega_wg_infra_routes }}"
+        _ega_workload_routes: "{{ _ega_wg_workload_routes }}"
+        _ega_infra_router: "{{ _ega_wg_instances.instances | selectattr('tags.Name', 'equalto', _ega_wg_project ~ '-infra-router') | first }}"
+        _ega_infra_eni: "{{ _ega_infra_router.network_interfaces | map(attribute='network_interface_id') | first }}"
+        _ega_onprem_infra_route: "{{ _ega_infra_routes | selectattr('destination_cidr_block', 'equalto', '10.44.44.1/32') | first }}"
+      ansible.builtin.assert:
+        that:
+          - (_ega_infra_routes | selectattr('destination_cidr_block', 'equalto', '0.0.0.0/0')
+             | map(attribute='gateway_id') | first) is match('^igw-')
+          - _ega_infra_routes | selectattr('destination_cidr_block', 'equalto', '10.200.0.0/16')
+             | map(attribute='transit_gateway_id') | select('string') | list | length == 1
+          - (_ega_onprem_infra_route.network_interface_id | default('')) == _ega_infra_eni
+            or (_ega_onprem_infra_route.instance_id | default('')) == _ega_infra_router.instance_id
+          - (_ega_workload_routes | selectattr('destination_cidr_block', 'equalto', '0.0.0.0/0')
+             | map(attribute='gateway_id') | first) is match('^igw-')
+          - _ega_workload_routes | selectattr('destination_cidr_block', 'equalto', '10.100.0.0/16')
+             | map(attribute='transit_gateway_id') | select('string') | list | length == 1
+          - _ega_workload_routes | selectattr('destination_cidr_block', 'equalto', '10.44.44.1/32')
+             | map(attribute='transit_gateway_id') | select('string') | list | length == 1
+        fail_msg: The route tables serving the subnets do not carry the expected default, cross-VPC and on-premises routes.
+
+    - name: Set the TGW's default association route table when present
+      ansible.builtin.set_fact:
+        _ega_wg_tgw_rt_default: "{{ _ega_wg_tgw.transit_gateways[0].options.association_default_route_table_id | default('') }}"
+      when: _ega_wg_tgw.transit_gateways | length == 1
+
+    - name: List the TGW's route tables when it has no default association
+      # A run that disables default association owns its route table; either
+      # way exactly one route table must exist. The default-association path
+      # also covers the table AWS creates and manages.
+      # The CLI has no --transit-gateway-ids option here: scope by filter.
+      ansible.builtin.command:
+        argv:
+          - aws
+          - ec2
+          - describe-transit-gateway-route-tables
+          - --region
+          - "{{ _ega_region }}"
+          - --filters
+          - "Name=transit-gateway-id,Values={{ _ega_wg_tgw.transit_gateways[0].transit_gateway_id }}"
+          - --query
+          - TransitGatewayRouteTables[].TransitGatewayRouteTableId
+          - --output
+          - json
+      changed_when: false
+      register: _ega_wg_tgw_rts_raw
+      when:
+        - _ega_wg_tgw.transit_gateways | length == 1
+        - _ega_wg_tgw_rt_default | default('') | length == 0
+
+    - name: Set the TGW route table under test
+      ansible.builtin.set_fact:
+        _ega_wg_tgw_rt: >-
+          {{ _ega_wg_tgw_rt_default if (_ega_wg_tgw_rt_default | default('') | length > 0)
+             else ((_ega_wg_tgw_rts_raw.stdout | from_json)[0]) }}
+
+    - name: Search the TGW route table
+      ansible.builtin.command:
+        argv:
+          - aws
+          - ec2
+          - search-transit-gateway-routes
+          - --region
+          - "{{ _ega_region }}"
+          - --transit-gateway-route-table-id
+          - "{{ _ega_wg_tgw_rt }}"
+          - --filters
+          - Name=state,Values=active
+          - --query
+          - Routes[].{Dest:DestinationCidrBlock,Type:Type,Att:TransitGatewayAttachments[0].TransitGatewayAttachmentId}
+          - --output
+          - json
+      changed_when: false
+      register: _ega_wg_tgw_routes
+
+    - name: Read the WireGuard project's TGW attachments
+      amazon.aws.ec2_transit_gateway_vpc_attachment_info:
+        region: "{{ _ega_region }}"
+        filters:
+          transit-gateway-id: "{{ _ega_wg_tgw.transit_gateways | map(attribute='transit_gateway_id') | list }}"
+      register: _ega_wg_attachments
+
+    - name: Require the TGW route table's static and propagated routes
+      vars:
+        _ega_infra_attachment: >-
+          {{ _ega_wg_attachments.attachments
+             | selectattr('vpc_id', 'equalto', _ega_wg_vpcs.vpcs | selectattr('cidr_block', 'equalto', '10.100.0.0/16') | map(attribute='id') | first)
+             | map(attribute='transit_gateway_attachment_id') | first }}
+        _ega_static: "{{ _ega_wg_tgw_routes.stdout | from_json | selectattr('Type', 'equalto', 'static') | list }}"
+      ansible.builtin.assert:
+        that:
+          - _ega_wg_tgw.transit_gateways | length == 1
+          - _ega_wg_tgw_rt is match('^tgw-rtb-')
+          - (_ega_wg_tgw_rt_default | default('') | length > 0) or (_ega_wg_tgw_rts_raw.stdout | from_json | length == 1)
+          - _ega_static | length == 1
+          - _ega_static[0].Dest == '10.44.44.1/32'
+          - _ega_static[0].Att == _ega_infra_attachment
+          - (_ega_wg_tgw_routes.stdout | from_json | selectattr('Type', 'equalto', 'propagated') | list | length) == 2
+        fail_msg: The TGW route table does not carry the expected static and propagated routes.
+
+    - name: Read the WireGuard project's security groups
+      amazon.aws.ec2_security_group_info:
+        region: "{{ _ega_region }}"
+        filters:
+          "tag:Project": "{{ _ega_wg_project }}"
+      register: _ega_wg_sgs
+
+    - name: Require the WireGuard security-group rules
+      vars:
+        # Select by the Name tag, not the group name: CloudFormation cannot
+        # set a security group's group name (AWS generates it), so the Name
+        # tag is the stable identity of the router SGs.
+        _ega_infra_sg: "{{ _ega_wg_sgs.security_groups | selectattr('tags.Name', 'equalto', _ega_wg_project ~ '-infra-router-sg') | first }}"
+        _ega_workload_sg: "{{ _ega_wg_sgs.security_groups | selectattr('tags.Name', 'equalto', _ega_wg_project ~ '-workload-router-sg') | first }}"
+        _ega_infra_perms: "{{ _ega_infra_sg.ip_permissions }}"
+        _ega_workload_perms: "{{ _ega_workload_sg.ip_permissions }}"
+        _ega_fabric_cidrs: ["10.100.0.0/16", "10.200.0.0/16", "10.44.44.1/32"]
+      ansible.builtin.assert:
+        that:
+          - _ega_wg_sgs.security_groups | length == 2
+          - _ega_infra_perms | selectattr('ip_protocol', 'equalto', 'udp') | selectattr('from_port', 'equalto', 51820) | list | length == 1
+          - _ega_workload_perms | selectattr('ip_protocol', 'equalto', 'udp') | list | length == 0
+          - _ega_infra_perms | selectattr('ip_protocol', 'equalto', 'tcp') | selectattr('from_port', 'equalto', 22)
+            | map(attribute='ip_ranges') | flatten | map(attribute='cidr_ip') | list == [_ega_admin_cidr]
+          - _ega_infra_perms | selectattr('ip_protocol', 'equalto', '-1') | map(attribute='ip_ranges') | flatten
+            | map(attribute='cidr_ip') | select('in', _ega_fabric_cidrs) | list | length == 3
+          - _ega_workload_perms | selectattr('ip_protocol', 'equalto', '-1') | map(attribute='ip_ranges') | flatten
+            | map(attribute='cidr_ip') | select('in', _ega_fabric_cidrs) | list | length == 3
+        fail_msg: The security groups do not carry the expected admin, fabric and on-premises ingress.
+
+    - name: Parse the generated inventory
+      ansible.builtin.command:
+        argv:
+          - ansible-inventory
+          - -i
+          - "{{ _ega_collection }}/inventory/hosts.yml"
+          - --list
+      changed_when: false
+      register: _ega_wg_inventory
+
+    - name: Read the generated inventory file
+      ansible.builtin.slurp:
+        src: "{{ _ega_collection }}/inventory/hosts.yml"
+      register: _ega_wg_inventory_file
+
+    - name: Require the generated inventory to match the provisioned routers
+      vars:
+        _ega_parsed: "{{ _ega_wg_inventory.stdout | from_json }}"
+        _ega_infra: "{{ _ega_wg_instances.instances | selectattr('tags.Name', 'equalto', _ega_wg_project ~ '-infra-router') | first }}"
+        _ega_raw: "{{ _ega_wg_inventory_file.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - _ega_parsed._meta.hostvars['infra-router'].ansible_host == _ega_infra.public_ip_address
+          - _ega_parsed._meta.hostvars['infra-router'].evpn_bgp_ip == _ega_infra.private_ip_address
+          - _ega_parsed._meta.hostvars['infra-router'].evpn_wireguard_endpoint_ip == _ega_infra.public_ip_address
+          - _ega_parsed._meta.hostvars['infra-router'].ansible_user == 'ec2-user'
+          - _ega_parsed._meta.hostvars['appliance-a'].evpn_trunk_interface is defined
+          - _ega_raw is not search('(?i)preshared|secret')
+          - _ega_raw is not search('BEGIN.*PRIVATE KEY')
+        fail_msg: The generated inventory does not match the provisioned routers or carries secret material.
+
+    - name: Tear the WireGuard project down
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ playbook_dir }}/../inventory-wireguard.yml"
+          - "{{ _ega_collection }}/playbooks/teardown-aws.yml"
+          - -e
+          - "{{ _ega_wireguard_vars }}"
+      register: _ega_wg_teardown
+      changed_when: false
+      failed_when: false
+
+    - name: Require the first teardown to succeed
+      ansible.builtin.assert:
+        that: _ega_wg_teardown.rc == 0
+        fail_msg: >-
+          Teardown failed (rc {{ _ega_wg_teardown.rc }}):
+          {{ (_ega_wg_teardown.stdout_lines | default([]))[-20:] | join('\n') }}
+          --- stderr ---
+          {{ (_ega_wg_teardown.stderr_lines | default([]))[-20:] | join('\n') }}
+
+    - name: Tear the WireGuard project down again
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ playbook_dir }}/../inventory-wireguard.yml"
+          - "{{ _ega_collection }}/playbooks/teardown-aws.yml"
+          - -e
+          - "{{ _ega_wireguard_vars }}"
+      register: _ega_wg_teardown2
+      changed_when: false
+      failed_when: false
+
+    - name: Require the second teardown to succeed
+      ansible.builtin.assert:
+        that: _ega_wg_teardown2.rc == 0
+        fail_msg: A second teardown on empty state must be a successful no-op.
+
+    - name: Assert the WireGuard project is empty
+      vars:
+        _ega_project: "{{ _ega_wg_project }}"
+      ansible.builtin.include_tasks: ../assert-empty.yml
+
+    # ── Engine-mode subcycle ──────────────────
+    - name: Run the WireGuard engine-mode subcycle
+      # No evpn_aws_infra_stack_retain: the role's default provisions through
+      # the stack as an engine — the resources are marked for retention and
+      # the stack is deleted, leaving tag-swept resources behind for the
+      # teardown sweep. The subcycle also proves the project's CIDRs are
+      # reusable after a full teardown.
+      block:
+        - name: Reprovision with WireGuard in engine mode
+          ansible.builtin.command:
+            argv: >-
+              {{ ['ansible-playbook', '-i', playbook_dir ~ '/../inventory-wireguard.yml',
+                 _ega_collection ~ '/playbooks/provision-aws.yml']
+                 + ['-e', _ega_wireguard_vars ~ ' evpn_aws_ami=' ~ _ega_ami_id] }}
+          register: _ega_wg_engine_provision
+          changed_when: false
+          failed_when: false
+
+        - name: Require engine-mode provisioning to succeed
+          ansible.builtin.assert:
+            that: _ega_wg_engine_provision.rc == 0
+            fail_msg: >-
+              Engine-mode provisioning failed (rc {{ _ega_wg_engine_provision.rc }}):
+              {{ (_ega_wg_engine_provision.stdout_lines | default([]))[-20:] | join('\n') }}
+              --- stderr ---
+              {{ (_ega_wg_engine_provision.stderr_lines | default([]))[-20:] | join('\n') }}
+
+        - name: Read the project's stacks after engine-mode provisioning
+          # The engine mode must leave no stack behind: the provisioning
+          # playbook itself retained the resources and deleted it.
+          ansible.builtin.command:
+            argv:
+              - aws
+              - cloudformation
+              - describe-stacks
+              - --region
+              - "{{ _ega_region }}"
+              - --query
+              - "Stacks[?Tags[?Key==`Project` && Value==`{{ _ega_wg_project }}`]].StackName"
+              - --output
+              - json
+          changed_when: false
+          register: _ega_wg_engine_stacks
+
+        - name: Read the project's VPCs after engine-mode provisioning
+          # The resources themselves must remain, tag-swept: the retention
+          # worked.
+          amazon.aws.ec2_vpc_net_info:
+            region: "{{ _ega_region }}"
+            filters:
+              "tag:Project": "{{ _ega_wg_project }}"
+          register: _ega_wg_engine_vpcs
+
+        - name: Require the stack gone and the resources retained
+          ansible.builtin.assert:
+            that:
+              - _ega_wg_engine_stacks.stdout | from_json | length == 0
+              - _ega_wg_engine_vpcs.vpcs | selectattr('cidr_block', 'equalto', '10.100.0.0/16') | list | length == 1
+              - _ega_wg_engine_vpcs.vpcs | selectattr('cidr_block', 'equalto', '10.200.0.0/16') | list | length == 1
+            fail_msg: >-
+              Engine mode must leave no stack while keeping the project's resources
+              (stacks: {{ _ega_wg_engine_stacks.stdout | from_json | join(', ') }},
+              VPCs: {{ _ega_wg_engine_vpcs.vpcs | map(attribute='id') | join(', ') }}).
+
+        - name: Tear the tag-swept remains down
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - -i
+              - "{{ playbook_dir }}/../inventory-wireguard.yml"
+              - "{{ _ega_collection }}/playbooks/teardown-aws.yml"
+              - -e
+              - "{{ _ega_wireguard_vars }}"
+          register: _ega_wg_engine_teardown
+          changed_when: false
+          failed_when: false
+
+        - name: Require the sweep teardown to succeed
+          ansible.builtin.assert:
+            that: _ega_wg_engine_teardown.rc == 0
+            fail_msg: >-
+              Teardown of the tag-swept remains failed (rc {{ _ega_wg_engine_teardown.rc }}):
+              {{ (_ega_wg_engine_teardown.stdout_lines | default([]))[-20:] | join('\n') }}
+              --- stderr ---
+              {{ (_ega_wg_engine_teardown.stderr_lines | default([]))[-20:] | join('\n') }}
+
+        - name: Assert the WireGuard project is empty after the subcycle
+          vars:
+            _ega_project: "{{ _ega_wg_project }}"
+          ansible.builtin.include_tasks: ../assert-empty.yml

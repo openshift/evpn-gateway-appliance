@@ -1,0 +1,87 @@
+---
+# The AWS VPN lifecycle case: one of three sibling scenarios under
+# evpn_aws_infra/sandbox/ (wireguard, vpn, fault), each a full Molecule
+# scenario with its own per-run state, so a lane run selects exactly the
+# cases it needs through EGA_SCENARIOS. All three provision real, billed AWS
+# resources with the tester's own credentials, run only when explicitly
+# named through the lane, and refuse to run without the explicit
+# EGA_AWS_IMPORT opt-in — any run that reaches create without it fails
+# loudly, so live AWS is never selected implicitly.
+#
+# There is no platform: `create` verifies the tester's AWS identity before
+# anything can write, derives the per-run project and key pair names, and
+# records them with the region in the state file the later phases read (an
+# archived copy per run stays behind for manual cleanup after a hard kill).
+# `destroy` keeps that record. See ../README.md for the run model.
+driver:
+  name: default
+  options:
+    managed: false
+platforms:
+  # Documentation only under the default driver (managed: false): there is
+  # no platform; the create and destroy playbooks own the run state.
+  - name: ega-aws-sandbox
+ansible:
+  env:
+    # The scenario playbooks use amazon.aws modules directly, and the ansible-compat
+    # runtime may export an unset ANSIBLE_COLLECTIONS_PATH as the literal "None",
+    # which hides the installed collections from the phase playbooks.
+    ANSIBLE_COLLECTIONS_PATH: "${ANSIBLE_COLLECTIONS_PATH:-${HOME}/.ansible/collections:/usr/share/ansible/collections}"
+    # AWS_PROFILE is deliberately NOT pinned: the run must inherit whatever
+    # credential context the tester exported.
+provisioner:
+  inventory:
+    group_vars:
+      all:
+        # The explicit live-AWS opt-in: without it the create phase refuses,
+        # so live AWS is never selected implicitly — and the same flag is
+        # what carries the tester's AWS_* context through the lane into the
+        # container.
+        _ega_import: "{{ lookup('ansible.builtin.env', 'EGA_AWS_IMPORT') | default('', true) }}"
+        # The per-run state, shared by every phase: create writes
+        # <EGA_WORK_DIR>/aws-sandbox/vpn/state.json; the other phases read
+        # it lazily. The state records the run's identity, region, project
+        # names and key pair. All phase playbooks run on the controller
+        # (localhost), which sees the work mount at the same path as the
+        # host. The raw lookup may arrive already JSON-native (core converts
+        # template results that look like JSON) or as a string, and is None
+        # when the file is missing (errors='ignore'; default's second
+        # argument also converts that None), so the state handles both.
+        _ega_work_dir: "{{ lookup('ansible.builtin.env', 'EGA_WORK_DIR') }}"
+        _ega_scenario_key: vpn
+        _ega_run_dir: "{{ _ega_work_dir }}/aws-sandbox/{{ _ega_scenario_key }}"
+        _ega_state_file: "{{ _ega_run_dir }}/state.json"
+        _ega_state_raw: "{{ lookup('ansible.builtin.file', _ega_state_file, errors='ignore') | default('', true) }}"
+        _ega_state: >-
+          {{ _ega_state_raw if (_ega_state_raw is mapping)
+             else ((_ega_state_raw | from_json) if (_ega_state_raw | default('') | length > 0) else {}) }}
+        # The defaults only keep the phases from failing on undefined before
+        # create records the run; the state carries the real values.
+        _ega_region: "{{ _ega_state.region | default('') }}"
+        _ega_wg_project: "{{ _ega_state.wg_project | default('ega-mol-wg') }}"
+        _ega_vpn_project: "{{ _ega_state.vpn_project | default('ega-mol-vpn') }}"
+        _ega_key_name: "{{ _ega_state.key_name | default('ega-molecule-key') }}"
+        # Empty lets the role default the AMI (the latest CentOS Stream 10).
+        _ega_ami_id: "{{ _ega_state.ami | default('') }}"
+        # The admin-plane ingress CIDR (SSH, and WireGuard's UDP port): open —
+        # a disposable run whose instances live about an hour, the role's
+        # sanctioned open-admin mode for disposable labs — so the SSH
+        # readiness waits really probe the routers.
+        _ega_admin_cidr: "0.0.0.0/0"
+  playbooks:
+    create: create.yml
+    prepare: prepare.yml
+    converge: converge.yml
+    verify: verify.yml
+    cleanup: cleanup.yml
+    destroy: destroy.yml
+scenario:
+  test_sequence:
+    - dependency
+    - syntax
+    - create
+    - prepare
+    - converge
+    - verify
+    - cleanup
+    - destroy

@@ -96,12 +96,22 @@ RUN dnf install -y podman-remote skopeo openssh-clients iproute iputils tcpdump 
 # on the controller (this image, not the instance), so the molecule lane needs it here; baked at build
 # (not pulled at lane runtime) because the lanes must run disconnected. Pinned for a reproducible image —
 # the EE derives the same dep unpinned from ansible.utils. The static checks don't exercise it.
+# boto3: the opt-in evpn_aws_infra/sandbox molecule scenarios run the amazon.aws
+# modules in this interpreter (the lane's controller); pinned to the version the
+# scenarios were verified against. The static checks don't exercise it.
+# awscli: the CLI the same scenarios (and the live-AWS e2e lane's EE) call on the
+# controller, aligned with the collection's own ansible/requirements.txt
+# declaration — the pip package is CLI v1 (v2 is not published on PyPI), and it
+# vendors its own botocore, so this pin is independent of boto3's. The static
+# checks don't exercise it.
 RUN pip install --no-cache-dir \
         pytest==8.3.4 \
         pytest-testinfra==10.2.2 \
         molecule==26.9.0 \
         molecule-plugins[podman]==26.11.0 \
-        netaddr==1.3.0
+        netaddr==1.3.0 \
+        boto3==1.43.108 \
+        awscli==1.46.3
 
 # Prime ansible-test sanity's per-test virtualenvs (they depend only on ansible-test's pins,
 # so a stub collection suffices and source changes keep the cache), so the sanity check runs

@@ -1,0 +1,166 @@
+---
+# The failed-create case (see ../README.md): provision with an image the
+# account cannot launch, so provisioning fails at the instance launch —
+# after the VPCs, TGW and security groups exist — then require the failed
+# run not to publish an inventory, tear the partial state down with a
+# minimal inventory that carries only the project and Region, and
+# reprovision the same project and tunnel CIDRs to prove the create/delete
+# cycle is repeatable.
+#
+# The child playbooks run against a scratch copy of the collection, so the
+# generated inventory and role facts never touch the checkout. Every AWS call
+# goes to live AWS through the tester's own credential chain, and the
+# appliance SSH readiness waits (tag ssh_wait) run for real: the admin CIDR
+# is open and the instances are real.
+
+- name: Failed-create lifecycle case
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    _ega_collection: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/ega-collection"
+    # Extra vars for every child playbook run: the state-derived project
+    # name, region, key pair, admin CIDR and AMI keep the runs
+    # self-sufficient (the role defaults the AMI through when unset), and
+    # every run keeps the stack as the lifecycle owner so its rollback or
+    # deletion carries the cleanup.
+    _ega_vpn_vars: >-
+      evpn_aws_project_name={{ _ega_vpn_project }} evpn_aws_region={{ _ega_region }}
+      evpn_aws_ssh_key_name={{ _ega_key_name }} evpn_aws_admin_cidr={{ _ega_admin_cidr }}
+  environment:
+    ANSIBLE_ROLES_PATH: "{{ _ega_collection }}/roles"
+    ANSIBLE_NOCOLOR: "1"
+  tasks:
+    - name: Copy the collection for scratch provisioning writes
+      ansible.builtin.command:
+        argv:
+          - cp
+          - -a
+          - "{{ playbook_dir }}/../../../../../."
+          - "{{ _ega_collection }}"
+      changed_when: false
+
+    - name: Fail provisioning mid-run and recover
+      block:
+        - name: Stat the inventory path before the failing run
+          ansible.builtin.stat:
+            path: "{{ _ega_collection }}/inventory/hosts.yml"
+          register: _ega_inventory_before
+
+        - name: Provision with an image the account cannot launch
+          ansible.builtin.command:
+            argv: >-
+              {{ ['ansible-playbook', '-i', playbook_dir ~ '/../inventory-ipsec.yml',
+                 _ega_collection ~ '/playbooks/provision-aws.yml']
+                 + ['-e', _ega_vpn_vars ~ ' evpn_aws_ami=ami-000000000000000000'
+                    ~ ' evpn_aws_infra_stack_retain=true'] }}
+          register: _ega_fault_provision
+          changed_when: false
+          failed_when: false
+
+        - name: Require the unlaunchable image to stop provisioning
+          ansible.builtin.assert:
+            that: _ega_fault_provision.rc != 0
+            fail_msg: Provisioning must fail when no instance can be launched.
+
+        - name: Record what the failed run left behind
+          # Diagnostic only: the record shows whether the failed run left the
+          # pre-instance resources in place (swept) or none (rolled back).
+          amazon.aws.ec2_vpc_net_info:
+            region: "{{ _ega_region }}"
+            filters:
+              "tag:Project": "{{ _ega_vpn_project }}"
+          register: _ega_fault_leftover
+
+        - name: Report the partial state's shape
+          ansible.builtin.debug:
+            msg: >-
+              The failed run left {{ _ega_fault_leftover.vpcs | length }} project VPCs
+              behind before teardown (0 means the create rolled back).
+
+        - name: Stat the inventory path after the failing run
+          ansible.builtin.stat:
+            path: "{{ _ega_collection }}/inventory/hosts.yml"
+          register: _ega_inventory_after
+
+        - name: Require the failing run not to publish an inventory
+          ansible.builtin.assert:
+            that:
+              - not _ega_inventory_before.stat.exists
+              - not _ega_inventory_after.stat.exists
+            fail_msg: A failed run must not publish an inventory.
+
+        - name: Tear the partial state down with the minimal inventory
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - -i
+              - "{{ playbook_dir }}/../inventory-teardown.yml"
+              - "{{ _ega_collection }}/playbooks/teardown-aws.yml"
+              - -e
+              - "{{ _ega_vpn_vars }}"
+          register: _ega_fault_teardown
+          changed_when: false
+          failed_when: false
+
+        - name: Require teardown of the partial state with only project and Region
+          ansible.builtin.assert:
+            that: _ega_fault_teardown.rc == 0
+            fail_msg: >-
+              Teardown of the partial state failed (rc {{ _ega_fault_teardown.rc }}):
+              {{ (_ega_fault_teardown.stdout_lines | default([]))[-20:] | join('\n') }}
+              --- stderr ---
+              {{ (_ega_fault_teardown.stderr_lines | default([]))[-20:] | join('\n') }}
+
+        - name: Assert the VPN project is empty after the failed create
+          vars:
+            _ega_project: "{{ _ega_vpn_project }}"
+          ansible.builtin.include_tasks: ../assert-empty.yml
+
+        - name: Reprovision the same project and tunnel CIDRs
+          # Proves the same-CIDR create/delete cycle a full teardown allows.
+          ansible.builtin.command:
+            argv: >-
+              {{ ['ansible-playbook', '-i', playbook_dir ~ '/../inventory-ipsec.yml',
+                 _ega_collection ~ '/playbooks/provision-aws.yml']
+                 + ['-e', _ega_vpn_vars ~ ' evpn_aws_ami=' ~ _ega_ami_id
+                    ~ ' evpn_aws_infra_stack_retain=true'] }}
+          register: _ega_reprovision
+          changed_when: false
+          failed_when: false
+
+        - name: Require the reprovision to succeed
+          ansible.builtin.assert:
+            that: _ega_reprovision.rc == 0
+            fail_msg: >-
+              Same-CIDR reprovisioning after teardown failed (rc {{ _ega_reprovision.rc }}):
+              {{ (_ega_reprovision.stdout_lines | default([]))[-20:] | join('\n') }}
+              --- stderr ---
+              {{ (_ega_reprovision.stderr_lines | default([]))[-20:] | join('\n') }}
+
+        - name: Tear the reprovisioned project down
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - -i
+              - "{{ playbook_dir }}/../inventory-ipsec.yml"
+              - "{{ _ega_collection }}/playbooks/teardown-aws.yml"
+              - -e
+              - "{{ _ega_vpn_vars }}"
+          register: _ega_repro_teardown
+          changed_when: false
+          failed_when: false
+
+        - name: Require the final teardown to succeed
+          ansible.builtin.assert:
+            that: _ega_repro_teardown.rc == 0
+            fail_msg: >-
+              Teardown after reprovisioning failed (rc {{ _ega_repro_teardown.rc }}):
+              {{ (_ega_repro_teardown.stdout_lines | default([]))[-20:] | join('\n') }}
+              --- stderr ---
+              {{ (_ega_repro_teardown.stderr_lines | default([]))[-20:] | join('\n') }}
+
+        - name: Assert the VPN project is empty after the reprovision cycle
+          vars:
+            _ega_project: "{{ _ega_vpn_project }}"
+          ansible.builtin.include_tasks: ../assert-empty.yml

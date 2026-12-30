@@ -3,12 +3,27 @@
 # launched by run.sh with the host runtime socket mounted, so containerlab's node
 # containers are siblings on the host runtime with the host kernel.
 #
-# EGA_SCENARIOS selects comma-separated names under scenarios/ (default: all *.env files).
-# Each scenario gets its own lab, work directory and artifact directory.
-# Stages (EGA_STAGE); deploy/destroy require one explicit EGA_SCENARIOS name:
-#   full     deploy the fabric (containerlab + the collection's deploy.yml), validate, tear down.
-#   deploy   same as full but leave the lab up for inspection.
-#   destroy  tear down the lab left up by `deploy`.
+# The variables this entrypoint consumes (the lane forwards every EGA_* variable
+# without enumerating them):
+#   EGA_ARTIFACT_DIR
+#       artifact root; each scenario gets its own subdirectory [default: /tmp/ega/artifact]
+#   EGA_EE_IMAGE
+#       execution environment the collection's playbooks run in (required)
+#   EGA_NODE_IMAGE
+#       appliance image containerlab runs as the nodes (required)
+#   EGA_RUNTIME_SOCK
+#       rootful podman socket; container create/exec go through it (required)
+#   EGA_SCENARIOS
+#       comma-separated names under scenarios/; unset or empty runs all (default: every
+#       scenarios/*.env file)
+#   EGA_STAGE
+#       full (deploy+validate+teardown, default) | deploy (leave the lab up for
+#       inspection) | destroy (tear down the lab a deploy left up). deploy/destroy
+#       require exactly one explicit EGA_SCENARIOS name.
+#   EGA_WORK_DIR
+#       scratch root; each scenario gets its own subdirectory [default: /tmp/ega/work]
+# EGA_TOPOLOGY, EGA_INVENTORY and EGA_PLAYBOOKS come from the scenario definition files,
+# not from the caller's environment (this entrypoint unsets a leaked EGA_TOPOLOGY).
 set -euo pipefail
 
 self_dir="$(cd "$(dirname "$0")" && pwd)"

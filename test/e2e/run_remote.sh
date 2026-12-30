@@ -10,28 +10,39 @@
 # named wrappers run_e2e.sh / run_molecule.sh, which only set EGA_ENTRYPOINT.
 #
 # Env:
-#   EGA_ENTRYPOINT  in-container lane script run.sh executes; entrypoint_e2e.sh (default) or
-#                   entrypoint_molecule.sh. Also gates the EE build (built unless molecule).
-#   SSH_REMOTE   user@host of the target VM; UNSET -> run on this host (needs root + podman/systemd)
-#   SSH_OPTS     ssh/scp options, word-split (remote only), e.g.
-#                "-i /path/key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
-#   FRR_IMAGE, NODE_EXPORTER_IMAGE   
-#       REQUIRED: the appliance's embedded FRR / node-exporter
-#       (CI injects the metallb-frr / prometheus-node-exporter deps; pass them explicitly locally).
-#   CI_IMAGE
-#   EE_BASE_IMAGE
-#   APPLIANCE_BASE_IMAGE
+#   APPLIANCE_BASE_IMAGE, CI_IMAGE, EE_BASE_IMAGE
 #       exported base images; the OS bases default to public images (CI injects in-cluster
 #       registry pullspecs). A bare ref is a docker:// pullspec; an explicit skopeo transport is
 #       honored (CI_IMAGE has no public image, so it defaults to
 #       containers-storage:localhost/evpn-gateway-appliance-ci:local).
-#   REGISTRY_AUTH_FILE   pull secret for the export (default: local docker config; used only if present)
-#   ARTIFACTS    local dir the lane's artifacts are collected into (default /tmp/ega/artifact; Prow
-#                sets it). For a remote target they are copied back here off the target.
-#   EGA_SCENARIOS, EGA_STAGE
-#       comma-separated scenario names and lifecycle stage passed through
-#       to the target. entrypoint_e2e.sh discovers all scenario definitions by default.
-#       e2e deploy/destroy require one explicitly selected scenario.
+#   ARTIFACTS
+#       local dir the lane's artifacts are collected into (default /tmp/ega/artifact; Prow
+#       sets it). For a remote target they are copied back here off the target.
+#   EGA_ENTRYPOINT
+#       in-container lane script run.sh executes; entrypoint_e2e.sh (default) or
+#       entrypoint_molecule.sh. Also gates the EE build (built unless molecule).
+#   FRR_IMAGE, NODE_EXPORTER_IMAGE
+#       REQUIRED: the appliance's embedded FRR / node-exporter
+#       (CI injects the metallb-frr / prometheus-node-exporter deps; pass them explicitly locally).
+#   REGISTRY_AUTH_FILE
+#       pull secret for the export (default: local docker config; used only if present)
+#   SSH_OPTS
+#       ssh/scp options, word-split (remote only), e.g.
+#       "-i /path/key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+#   SSH_REMOTE
+#       user@host of the target VM; UNSET -> run on this host (needs root + podman/systemd)
+#
+# AWS-scenario inputs (specific to the AWS sandbox scenarios; forwarded like every
+# other EGA_* variable):
+#   EGA_AWS_IMPORT
+#       Set to carry the ambient AWS_* context to the lane: every AWS_* variable is
+#       serialized into the lane env, and run.sh forwards it into the container. Unset,
+#       nothing AWS-related travels. The same flag is the scenarios' live-AWS
+#       opt-in: their create phase refuses to run without it.
+#
+# Every EGA_* variable in the environment is forwarded to the lane without
+# enumeration; the entrypoint headers (entrypoint_e2e.sh / entrypoint_molecule.sh)
+# document what each lane and scenario consumes.
 set -euo pipefail
 
 # This script installs nothing -- provisioning handles tools. skopeo does the base-image export
@@ -195,18 +206,33 @@ make nested-ci-appliance-image \
     CONTAINER_AUTH_FILE=/tmp/ega/empty-auth.json
 EOF
 
+# Forward every EGA_* variable to the lane without enumerating them: the entrypoint
+# headers own their documentation. %q keeps values with spaces or quotes intact
+# across the source below. The AWS_* context imports only on explicit request
+# (EGA_AWS_IMPORT), mirroring run.sh's gate at the container.
+: > "${WORK}/ega.env"
+for name in "${!EGA_@}"; do
+    printf '%s=%q\n' "$name" "${!name}" >> "${WORK}/ega.env"
+done
+if [[ -n "${EGA_AWS_IMPORT:-}" ]]; then
+    for name in "${!AWS_@}"; do
+        printf '%s=%q\n' "$name" "${!name}" >> "${WORK}/ega.env"
+    done
+fi
+
 # lane.sh: run the selected lane (repo-default image tags, so no EGA_* image overrides). Pin the
-# artifact dir so we know where to collect from; run.sh makes it world-readable on exit. Scenario
-# selection is handled by entrypoint_e2e.sh, not by this transport wrapper.
+# artifact dir so we know where to collect from; run.sh makes it world-readable on exit. Every
+# EGA_* variable arrives through ega.env; the pinned dirs override whatever it forwarded, and
+# run.sh applies the defaults the entrypoints rely on.
 cat > "${WORK}/lane.sh" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 cd /tmp/ega/build
-EGA_ARTIFACT_DIR="${lane_artifacts}" \
-EGA_WORK_DIR="/tmp/ega/work" \
-EGA_ENTRYPOINT="${EGA_ENTRYPOINT}" \
-EGA_SCENARIOS="${EGA_SCENARIOS:-}" \
-EGA_STAGE="${EGA_STAGE:-full}" \
+set -a
+. ${WORK}/ega.env
+EGA_ARTIFACT_DIR="${lane_artifacts}"
+EGA_WORK_DIR="/tmp/ega/work"
+set +a
 bash test/e2e/run.sh
 EOF
 

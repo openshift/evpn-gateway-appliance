@@ -1,0 +1,47 @@
+---
+# Included by converge with _ega_rt_vpc_id and _ega_rt_subnet_id set. Sets
+# _ega_serving_rt_id to the route table serving that subnet — the table
+# explicitly associated with it, or the VPC's main table when the subnet has
+# no explicit association — and leaves the full lookup in _ega_rt_lookup.
+#
+# Resolving through the subnet — the table explicitly associated with it, or
+# the VPC's main table when the subnet has none — keeps the assertion true
+# regardless of how the role places its routes.
+- name: Read the VPC's route tables
+  amazon.aws.ec2_vpc_route_table_info:
+    region: "{{ _ega_region }}"
+    filters:
+      vpc-id: ["{{ _ega_rt_vpc_id }}"]
+  register: _ega_rt_lookup
+
+- name: Resolve the subnet's route-table associations
+  vars:
+    _ega_assoc: >-
+      {{ _ega_rt_lookup.route_tables | selectattr('associations', 'defined')
+         | map(attribute='associations') | flatten | list }}
+  ansible.builtin.set_fact:
+    _ega_rt_explicit: >-
+      {{ _ega_assoc | selectattr('subnet_id', 'defined') | selectattr('subnet_id', 'equalto', _ega_rt_subnet_id)
+         | map(attribute='route_table_id') | unique | list }}
+    _ega_rt_main: >-
+      {{ _ega_assoc | selectattr('main', 'defined') | selectattr('main')
+         | map(attribute='route_table_id') | unique | list }}
+
+- name: Require exactly one route table serving the subnet
+  ansible.builtin.assert:
+    that:
+      - _ega_rt_explicit | length <= 1
+      - (_ega_rt_explicit | length == 1) or (_ega_rt_main | length == 1)
+    fail_msg: >-
+      Expected exactly one route table serving subnet {{ _ega_rt_subnet_id }} in VPC
+      {{ _ega_rt_vpc_id }} (explicit {{ _ega_rt_explicit | join(',') }},
+      main {{ _ega_rt_main | join(',') }}).
+
+- name: Set the serving route table
+  ansible.builtin.set_fact:
+    _ega_serving_rt_id: "{{ _ega_rt_explicit[0] if (_ega_rt_explicit | length == 1) else _ega_rt_main[0] }}"
+
+- name: Require the serving route table to be a table ID
+  ansible.builtin.assert:
+    that: _ega_serving_rt_id is match('^rtb-')
+    fail_msg: The serving route table '{{ _ega_serving_rt_id }}' is not a route table ID.

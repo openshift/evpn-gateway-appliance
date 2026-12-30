@@ -8,20 +8,36 @@
 # logic lives here: Prow and a GitHub Actions VM both just set the env below, call this,
 # and collect artifacts. See test/e2e/README.md.
 #
-#   EGA_E2E_IMAGE     pinned toolchain image (the CI image, Dockerfile.ci)  [default: localhost/evpn-gateway-appliance-ci:local]
-#   EGA_NODE_IMAGE    node image clab instantiates (the appliance nested-ci image, vfs baked in;
-#                     CI overrides with a digest)  [default: localhost/evpn-appliance-rhel10:nested-ci]
-#   EGA_EE_IMAGE      execution environment that runs deploy.yml (make ee-image)  [default: localhost/evpn-gateway-appliance-ee:local]
-#   EGA_WORK_DIR      host dir for the lab working files (clab lab dir, keys, inventory);
-#                     mounted at the same path on host and in-container  [default: /tmp/ega/work]
-#   EGA_ARTIFACT_DIR  host dir for produced artifacts (reserved; nothing is written here yet);
-#                     out of the checkout, Prow sets this to $ARTIFACTS  [default: /tmp/ega/artifact]
-#   EGA_SCENARIOS     comma-separated scenario names; entrypoint discovers all by default
-#   EGA_STAGE         full (deploy+validate+teardown) | deploy (leave up) | destroy  [default: full]
-#                     e2e deploy/destroy require one explicit EGA_SCENARIOS name
-#   EGA_E2E_SRC       bind this repo checkout over the image's baked /src for live dev of the
-#                     harness (topology/inventory/entrypoint/tests) — NOT the collection,
-#                     which comes from EGA_EE_IMAGE. (default: unset -> use the baked /src)
+#   EGA_ARTIFACT_DIR
+#       host dir mounted at the same path inside for the lane's artifacts; out of the
+#       checkout, Prow sets this to $ARTIFACTS [default: /tmp/ega/artifact]
+#   EGA_E2E_IMAGE
+#       pinned toolchain image this script launches (the CI image, Dockerfile.ci)
+#       [default: localhost/evpn-gateway-appliance-ci:local]
+#   EGA_E2E_SRC
+#       bind this repo checkout over the image's baked /src for live dev of the harness
+#       (topology/inventory/entrypoint/tests) — NOT the collection, which comes from
+#       EGA_EE_IMAGE. (default: unset -> use the baked /src)
+#   EGA_EE_IMAGE
+#       execution environment that runs the collection's playbooks
+#       [default: localhost/evpn-gateway-appliance-ee:local]
+#   EGA_ENTRYPOINT
+#       in-container entry point this script runs; run_e2e.sh/run_molecule.sh select it
+#       [default: entrypoint_e2e.sh]
+#   EGA_RUNTIME_SOCK
+#       rootful podman socket the lane requires; mounted into the container so created
+#       containers are siblings on the host runtime [default: /run/podman/podman.sock]
+#   EGA_WORK_DIR
+#       host dir mounted at the same path inside for the lane's working files
+#       [default: /tmp/ega/work]
+#
+# AWS-scenario inputs (specific to the AWS lifecycle scenarios):
+#   EGA_AWS_IMPORT
+#       set to import the ambient AWS_* context into the container: every AWS_* variable
+#       in the environment is forwarded as-is (the tester's credential context, for
+#       example from `aws configure export-credentials --format env`). Unset, nothing
+#       AWS-related is forwarded. The same flag is the scenarios' live-AWS
+#       opt-in: their create phase refuses to run without it.
 set -euo pipefail
 
 EGA_E2E_IMAGE="${EGA_E2E_IMAGE:-localhost/evpn-gateway-appliance-ci:local}"
@@ -29,8 +45,6 @@ EGA_NODE_IMAGE="${EGA_NODE_IMAGE:-localhost/evpn-appliance-rhel10:nested-ci}"
 EGA_EE_IMAGE="${EGA_EE_IMAGE:-localhost/evpn-gateway-appliance-ee:local}"
 EGA_WORK_DIR="${EGA_WORK_DIR:-/tmp/ega/work}"
 EGA_ARTIFACT_DIR="${EGA_ARTIFACT_DIR:-/tmp/ega/artifact}"
-EGA_SCENARIOS="${EGA_SCENARIOS:-}"
-EGA_STAGE="${EGA_STAGE:-full}"
 # The in-container script this lane runs. Defaults to the e2e entrypoint so a direct call
 # (and the live Prow wiring) stays unchanged; run_molecule.sh sets entrypoint_molecule.sh.
 EGA_ENTRYPOINT="${EGA_ENTRYPOINT:-entrypoint_e2e.sh}"
@@ -86,6 +100,25 @@ mkdir -p "$EGA_WORK_DIR" "$EGA_ARTIFACT_DIR"
 # the SSH key) are resolved by the host runtime, not inside this container.
 mkdir -p /run/netns
 
+# Forward every EGA_* variable into the container, enumeration-free: the
+# entrypoint headers and scenario READMEs own the documentation. Unset
+# variables simply do not forward; the entrypoints apply their own defaults.
+ega_env=()
+for name in "${!EGA_@}"; do
+	ega_env+=(-e "$name=${!name}")
+done
+
+# The AWS context imports only on explicit request (EGA_AWS_IMPORT): every
+# AWS_* variable in the environment is forwarded as-is. Without it nothing
+# AWS-related is forwarded — the tester's credentials reach a billed, live-AWS
+# run only deliberately.
+aws_env=()
+if [ -n "${EGA_AWS_IMPORT:-}" ]; then
+	for name in "${!AWS_@}"; do
+		aws_env+=(-e "$name=${!name}")
+	done
+fi
+
 rc=0
 "$engine" run --rm --privileged --net=host --pid=host --user 0 \
 	-v "$EGA_RUNTIME_SOCK:$EGA_RUNTIME_SOCK" \
@@ -93,13 +126,8 @@ rc=0
 	"${src_mount[@]}" \
 	-v "$EGA_WORK_DIR:$EGA_WORK_DIR:Z" \
 	-v "$EGA_ARTIFACT_DIR:$EGA_ARTIFACT_DIR:Z" \
-	-e "EGA_NODE_IMAGE=$EGA_NODE_IMAGE" \
-	-e "EGA_EE_IMAGE=$EGA_EE_IMAGE" \
-	-e "EGA_SCENARIOS=$EGA_SCENARIOS" \
-	-e "EGA_RUNTIME_SOCK=$EGA_RUNTIME_SOCK" \
-	-e "EGA_WORK_DIR=$EGA_WORK_DIR" \
-	-e "EGA_ARTIFACT_DIR=$EGA_ARTIFACT_DIR" \
-	-e "EGA_STAGE=$EGA_STAGE" \
+	"${ega_env[@]}" \
+	"${aws_env[@]}" \
 	-w /src/test/e2e \
 	"$EGA_E2E_IMAGE" ./"$EGA_ENTRYPOINT" || rc=$?
 
