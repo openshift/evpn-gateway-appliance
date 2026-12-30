@@ -1,0 +1,29 @@
+---
+# The dependency collections for the test execution environment, pinned to the
+# exact commit behind each release tag: test/e2e/ee/build.sh fetches each at
+# its SHA and builds a tarball, and the EE's galaxy install runs --no-deps over
+# the explicit list, so the EE build depends on no Galaxy service. The CI image
+# bakes the same set at the same versions.
+#
+# To bump a version, resolve the release tag to its commit (git ls-remote
+# --tags <url>; for an annotated tag use the peeled ^{} line) and update the
+# SHA and the comment together, then keep the stable tarball names in
+# test/e2e/ee/execution-environment.yml's galaxy/additional_build_files lists
+# in sync. The versions must satisfy the ranges the collections declare in
+# ansible/galaxy.yml and test/ansible/galaxy.yml.
+collections:
+  - name: https://github.com/ansible-collections/amazon.aws.git
+    type: git
+    version: 772b20e154a378de74b23e208cc066b5bc2823b1  # 11.5.0
+  - name: https://github.com/ansible-collections/ansible.posix.git
+    type: git
+    version: e98d9a0756458be1ac710988498000973889075c  # 2.2.2
+  - name: https://github.com/ansible-collections/ansible.utils.git
+    type: git
+    version: 1f3e1bdfe2ba8904d397222dd6f90911d6f2402b  # v6.1.1
+  - name: https://github.com/containers/ansible-podman-collections.git
+    type: git
+    version: 45218c65f4d5986f60550248ca73eb97252171b1  # 1.21.1
+  - name: https://github.com/ansible-collections/kubernetes.core.git
+    type: git
+    version: 1527469cb51b9fec12bac4ca01ab29047a7794dd  # 2.4.0

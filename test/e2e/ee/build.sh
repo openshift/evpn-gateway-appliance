@@ -20,18 +20,39 @@ ci_image="${EGA_E2E_IMAGE:-localhost/evpn-gateway-appliance-ci:local}"
 build_dir="$(mktemp -d)"
 trap 'rm -rf "$build_dir"' EXIT
 cp "$here/execution-environment.yml" "$build_dir/"
+cp "$repo_root/ci/collections.yml" "$build_dir/ci-collections.yml"
 cp -r "$repo_root/ansible" "$build_dir/collection-src"
 # -L: test roles link files they share with the rest of the repo.
 cp -rL "$repo_root/test/ansible" "$build_dir/test-collection-src"
 
-# Generate the collection tarball + EE build context with the CI image.
-podman run --rm --user 0 -v "$build_dir:/ee:Z" -w /ee "$ci_image" sh -c '
-	ansible-galaxy collection build collection-src --force --output-path .
-	mv -f network-evpn_gateway-*.tar.gz network-evpn_gateway.tar.gz
-	ansible-galaxy collection build test-collection-src --force --output-path .
-	mv -f network-evpn_gateway_test-*.tar.gz network-evpn_gateway_test.tar.gz
-	ansible-builder create -f execution-environment.yml -c context
-'
+# Generate the collection tarballs + EE build context with the CI image. A heredoc
+# keeps the inner script literal (no quote-escaping for the yq filters).
+podman run --rm -i --user 0 -v "$build_dir:/ee:Z" -w /ee "$ci_image" bash -s <<'EE_SCRIPT'
+set -e
+ansible-galaxy collection build collection-src --force --output-path .
+mv -f network-evpn_gateway-*.tar.gz network-evpn_gateway.tar.gz
+ansible-galaxy collection build test-collection-src --force --output-path .
+mv -f network-evpn_gateway_test-*.tar.gz network-evpn_gateway_test.tar.gz
+
+# Build the pinned dependency tarballs (ci/collections.yml): fetched at the
+# exact pinned commits and renamed to stable names, so the EE's galaxy install
+# (--no-deps, per execution-environment.yml) resolves nothing from a Galaxy
+# server. Keep the stable names in sync with execution-environment.yml.
+mkdir -p deps
+yq -r '.collections[] | .name + " " + .version' ci-collections.yml |
+	while read -r url sha; do
+		d="deps/$(basename "$url" .git)"
+		git init -q "$d"
+		git -C "$d" remote add origin "$url"
+		git -C "$d" fetch -q --depth 1 origin "$sha"
+		git -C "$d" checkout -q FETCH_HEAD
+		ansible-galaxy collection build "$d" --force --output-path . >/dev/null
+		fixed="$(cd "$d" && yq -r '.namespace + "-" + .name' galaxy.yml)"
+		mv -f "$fixed"-*.tar.gz "$fixed.tar.gz"
+	done
+
+ansible-builder create -f execution-environment.yml -c context
+EE_SCRIPT
 
 # Build the EE from the generated context (plain image build). ansible-builder names the file
 # Containerfile or Dockerfile depending on version; let podman auto-detect either.
@@ -44,6 +65,9 @@ echo ">> verifying $tag"
 podman run --rm "$tag" sh -c '
 	set -e
 	wg --version
+	aws --version
 	python3 -c "import netaddr, boto3; print(\"netaddr\", netaddr.__version__)"
-	ansible-galaxy collection list 2>/dev/null | grep -E "evpn_gateway|ansible\.utils"'
+	for c in network.evpn_gateway network.evpn_gateway_test amazon.aws ansible.posix ansible.utils containers.podman kubernetes.core; do
+		ansible-galaxy collection list 2>/dev/null | grep -q "$c " || { echo "EE missing collection: $c" >&2; exit 1; }
+	done'
 echo ">> EE canary OK: $tag"

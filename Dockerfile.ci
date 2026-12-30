@@ -53,16 +53,16 @@ RUN case "$(uname -m)" in \
 # calling Galaxy, so when that call fails with a retryable error (such as a 502), the retry
 # fails with "Missing expected 'results' in ansible-galaxy cache" instead of fetching
 # again (ansible/ansible#86186).
+# The collections the image bakes, pinned in ci/collections.yml to the exact
+# commit behind each release tag and installed from the git repositories, so
+# the build depends on no Galaxy service.
+COPY ci/collections.yml /tmp/ci-collections.yml
 RUN ANSIBLE_HOME="$(mktemp -d)" && \
     export ANSIBLE_HOME && \
-    ansible-galaxy collection install -v --no-deps --no-cache \
+    ansible-galaxy collection install -v --no-deps \
         --collections-path /usr/share/ansible/collections \
-        amazon.aws:11.5.0 \
-        ansible.posix:2.2.2 \
-        ansible.utils:6.1.1 \
-        containers.podman:1.21.1 \
-        kubernetes.core:2.4.0 && \
-    rm -rf "$ANSIBLE_HOME"
+        -r /tmp/ci-collections.yml && \
+    rm -rf "$ANSIBLE_HOME" /tmp/ci-collections.yml
 
 # markdownlint-cli2 from the ci/markdownlint lockfile (see its README). Node and npm
 # come from the base image; --engine-strict fails the build if that Node is too old.
