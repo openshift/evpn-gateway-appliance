@@ -104,7 +104,7 @@ cd ansible
 ANSIBLE_CONFIG=/path/to/private/ansible.cfg \
   ansible-galaxy collection install .
 # Provisioning stops until an appliance is listed under onprem. Also set
-# evpn_aws_admin_cidr and evpn_preflight_accept_internet_mode_limits: true
+# evpn_aws_admin_cidrs and evpn_preflight_accept_internet_mode_limits: true
 # in inventory/group_vars/all.yml (see Required variables below).
 # Edit inventory/hosts.yml and set appliance-a's ansible_host to the
 # appliance's management address (the file's defaults suit a local dry run).
@@ -206,7 +206,7 @@ ones (`evpn_transport_type`, `evpn_bgp_workload_asn`, `evpn_stretches`) are norm
 `inventory/group_vars/all.yml`. Set `evpn_bgp_ip`, `evpn_bgp_asn`, trunk and monitoring settings per host;
 keep `evpn_aws_vpn_bgp_asn` under `onprem`. Notably:
 
-- **`evpn_aws_admin_cidr`** has no safe default — `evpn_aws_infra`
+- **`evpn_aws_admin_cidrs`** has no safe default — `evpn_aws_infra`
   fails closed until you set it, unless you explicitly set
   **`evpn_aws_allow_open_admin_cidr: true`** to allow `0.0.0.0/0`
   (disposable labs only). See that role's README.

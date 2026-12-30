@@ -13,7 +13,7 @@ all:
     evpn_preflight_workload_mtu: 1300
     evpn_aws_region: us-west-2
     evpn_aws_project_name: ega-mol-vpn
-    evpn_aws_admin_cidr: 198.51.100.7/32
+    evpn_aws_admin_cidrs: ["198.51.100.7/32"]
     evpn_aws_ami: ""
     evpn_aws_ssh_key_name: ega-molecule-key
   hosts:

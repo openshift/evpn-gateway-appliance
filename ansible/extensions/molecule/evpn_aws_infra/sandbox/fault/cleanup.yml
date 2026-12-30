@@ -53,7 +53,7 @@
           - -e
           - >-
             evpn_aws_project_name={{ _ega_vpn_project }} evpn_aws_region={{ _ega_region }}
-            evpn_aws_ssh_key_name={{ _ega_key_name }} evpn_aws_admin_cidr={{ _ega_admin_cidr }}
+            evpn_aws_ssh_key_name={{ _ega_key_name }}
       register: _ega_fault_teardown
       changed_when: false
       failed_when: false

@@ -43,7 +43,7 @@ BASE_CONTEXT = {
     "_evpn_aws_infra_infra_subnet_cidr": "10.100.0.0/24",
     "_evpn_aws_infra_workload_subnet_cidr": "10.200.0.0/24",
     "_evpn_aws_infra_ami_id": "ami-00000000000000001",
-    "_evpn_aws_infra_admin_cidr": "198.51.100.7/32",
+    "_evpn_aws_infra_admin_cidrs": ["198.51.100.7/32"],
     "evpn_aws_instance_type": "t3.small",
     "evpn_aws_ssh_key_name": "ega-unit-key",
 }
@@ -154,6 +154,17 @@ class WireguardTemplate(unittest.TestCase):
         self.assertEqual({r["CidrIp"] for r in fabric}, {"10.100.0.0/16", "10.200.0.0/16", "10.44.44.1/32"})
         workload = self.resources["WorkloadRouterSg"]["Properties"]["SecurityGroupIngress"]
         self.assertFalse([r for r in workload if r["IpProtocol"] == "udp"])
+
+    def test_multiple_admin_cidrs_render_one_entry_each(self):
+        doc = parse(render(dict(WIREGUARD_CONTEXT, _evpn_aws_infra_admin_cidrs=["198.51.100.7/32", "203.0.113.8/32"])))
+        resources = doc["Resources"]
+        for sg in ("InfraRouterSg", "WorkloadRouterSg"):
+            ssh = [r for r in resources[sg]["Properties"]["SecurityGroupIngress"]
+                   if r["IpProtocol"] == "tcp" and r["FromPort"] == 22]
+            self.assertEqual({r["CidrIp"] for r in ssh}, {"198.51.100.7/32", "203.0.113.8/32"})
+        udp = [r for r in resources["InfraRouterSg"]["Properties"]["SecurityGroupIngress"]
+               if r["IpProtocol"] == "udp"]
+        self.assertEqual({r["CidrIp"] for r in udp}, {"198.51.100.7/32", "203.0.113.8/32"})
 
     def test_outputs(self):
         outputs = self.doc["Outputs"]

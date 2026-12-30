@@ -31,7 +31,7 @@
     # the sweep teardown of the tag-swept remains.
     _ega_wireguard_vars: >-
       evpn_aws_project_name={{ _ega_wg_project }} evpn_aws_region={{ _ega_region }}
-      evpn_aws_ssh_key_name={{ _ega_key_name }} evpn_aws_admin_cidr={{ _ega_admin_cidr }} evpn_work_path={{ _ega_inventory_dir }}
+      evpn_aws_ssh_key_name={{ _ega_key_name }} evpn_work_path={{ _ega_inventory_dir }}
   environment:
     ANSIBLE_ROLES_PATH: "{{ _ega_collection }}/roles"
     ANSIBLE_NOCOLOR: "1"
@@ -68,10 +68,11 @@
     - name: Provision with WireGuard
       ansible.builtin.command:
         argv: >-
-          {{ ['ansible-playbook', '-i', playbook_dir ~ '/../inventory-wireguard.yml',
+          {{ ['ansible-playbook', '-i', _ega_inventory_dir ~ '/inventory-wireguard.yml',
              _ega_collection ~ '/playbooks/provision_aws.yml']
              + ['-e', _ega_wireguard_vars ~ ' evpn_aws_ami=' ~ _ega_ami_id
-                ~ ' evpn_aws_infra_stack_retain=true'] }}
+                ~ ' evpn_aws_infra_stack_retain=true']
+             + ['-e', '{"evpn_aws_admin_cidrs":["' ~ _ega_admin_cidr ~ '"]}'] }}
       register: _ega_wg_provision
       changed_when: false
       failed_when: false
@@ -324,7 +325,7 @@
         argv:
           - ansible-playbook
           - -i
-          - "{{ playbook_dir }}/../inventory-wireguard.yml"
+          - "{{ _ega_inventory_dir }}/inventory-wireguard.yml"
           - "{{ _ega_collection }}/playbooks/teardown_aws.yml"
           - -e
           - "{{ _ega_wireguard_vars }}"
@@ -346,7 +347,7 @@
         argv:
           - ansible-playbook
           - -i
-          - "{{ playbook_dir }}/../inventory-wireguard.yml"
+          - "{{ _ega_inventory_dir }}/inventory-wireguard.yml"
           - "{{ _ega_collection }}/playbooks/teardown_aws.yml"
           - -e
           - "{{ _ega_wireguard_vars }}"
@@ -375,9 +376,10 @@
         - name: Reprovision with WireGuard in engine mode
           ansible.builtin.command:
             argv: >-
-              {{ ['ansible-playbook', '-i', playbook_dir ~ '/../inventory-wireguard.yml',
+              {{ ['ansible-playbook', '-i', _ega_inventory_dir ~ '/inventory-wireguard.yml',
                  _ega_collection ~ '/playbooks/provision_aws.yml']
-                 + ['-e', _ega_wireguard_vars ~ ' evpn_aws_ami=' ~ _ega_ami_id] }}
+                 + ['-e', _ega_wireguard_vars ~ ' evpn_aws_ami=' ~ _ega_ami_id]
+                 + ['-e', '{"evpn_aws_admin_cidrs":["' ~ _ega_admin_cidr ~ '"]}'] }}
           register: _ega_wg_engine_provision
           changed_when: false
           failed_when: false
@@ -433,7 +435,7 @@
             argv:
               - ansible-playbook
               - -i
-              - "{{ playbook_dir }}/../inventory-wireguard.yml"
+              - "{{ _ega_inventory_dir }}/inventory-wireguard.yml"
               - "{{ _ega_collection }}/playbooks/teardown_aws.yml"
               - -e
               - "{{ _ega_wireguard_vars }}"

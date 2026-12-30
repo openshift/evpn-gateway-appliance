@@ -335,16 +335,18 @@ Resources:
       GroupDescription: FRR router in Infra VPC
       VpcId: !Ref InfraVpc
       SecurityGroupIngress:
+{% for _cidr in _evpn_aws_infra_admin_cidrs %}
         - IpProtocol: tcp
           FromPort: 22
           ToPort: 22
-          CidrIp: {{ _evpn_aws_infra_admin_cidr }}
+          CidrIp: {{ _cidr }}
 {% if evpn_transport_type == 'wireguard' %}
         - IpProtocol: udp
           FromPort: {{ evpn_wireguard_port }}
           ToPort: {{ evpn_wireguard_port }}
-          CidrIp: {{ _evpn_aws_infra_admin_cidr }}
+          CidrIp: {{ _cidr }}
 {% endif %}
+{% endfor %}
 {% for _cidr in _evpn_aws_infra_sg_fabric_cidrs %}
         - IpProtocol: "-1"
           CidrIp: {{ _cidr }}
@@ -364,10 +366,12 @@ Resources:
       GroupDescription: FRR router in Workload VPC
       VpcId: !Ref WorkloadVpc
       SecurityGroupIngress:
+{% for _cidr in _evpn_aws_infra_admin_cidrs %}
         - IpProtocol: tcp
           FromPort: 22
           ToPort: 22
-          CidrIp: {{ _evpn_aws_infra_admin_cidr }}
+          CidrIp: {{ _cidr }}
+{% endfor %}
 {% for _cidr in _evpn_aws_infra_sg_fabric_cidrs %}
         - IpProtocol: "-1"
           CidrIp: {{ _cidr }}
