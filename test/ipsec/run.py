@@ -65,6 +65,13 @@ def main():
               ["-i", str(inv), str(root / "ansible/playbooks/validate_inventory.yml")],
               "failed=0", success=True)
         del inventory["all"]["children"]["onprem"]["vars"]["evpn_aws_vpn_bgp_asn"]
+        for group in ("cloud_infra", "onprem"):
+            bad = yaml.safe_load(yaml.safe_dump(inventory))
+            bad["all"]["children"][group].setdefault("vars", {})["evpn_monitoring_listen_address"] = "0.0.0.0"
+            inv.write_text(yaml.safe_dump(bad))
+            check("deployment validation rejects exposed exporters without sources in " + group,
+                  ["-i", str(inv), str(root / "ansible/playbooks/validate_inventory.yml")],
+                  "needs at least one allowed source")
         inv.write_text(yaml.safe_dump(inventory))
         check("CIDR-only IPsec inventory leaves AWS ASN for discovery",
               ["-i", str(inv), str(root / "ansible/playbooks/validate_inventory.yml")],

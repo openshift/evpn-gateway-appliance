@@ -1,0 +1,34 @@
+---
+# Inventory only: no facts, connection or privilege needed.
+# The exporters serve without authentication (frr-metrics runs --disable-metrics-auth: its own
+# authentication needs a Kubernetes API), so the only access control off loopback is the source
+# firewall main.yml installs. A non-loopback address without allowed_sources is refused, not served open.
+- name: Read the scrape address and sources
+  ansible.builtin.set_fact:
+    _evpn_monitoring_listen: "{{ evpn_monitoring_listen_address | default('127.0.0.1') }}"
+    _evpn_monitoring_sources: "{{ evpn_monitoring_allowed_sources | default([]) }}"
+
+# ansible.utils normalizes, so a leading zero (which nft reads as octal) fails the comparison; a prefix is 1-32
+# (no 0.0.0.0/0).
+- name: Check the scrape address and sources
+  ansible.builtin.assert:
+    that:
+      - _evpn_monitoring_listen is string
+      - _evpn_monitoring_listen | ansible.utils.ipv4('address') == _evpn_monitoring_listen
+      - _evpn_monitoring_sources is sequence
+      - _evpn_monitoring_sources is not string
+      - _evpn_monitoring_sources is not mapping
+      - _evpn_monitoring_sources | map('ansible.utils.ipv4') | list == _evpn_monitoring_sources
+      - 0 not in _evpn_monitoring_sources | map('ansible.utils.ipv4', 'prefix') | list
+    fail_msg: >-
+      evpn_monitoring_listen_address must be an IPv4 address (default 127.0.0.1) and evpn_monitoring_allowed_sources a list
+      of IPv4 addresses or CIDRs (/1 to /32), none with a leading zero.
+    quiet: true
+
+- name: Check a listen address other than 127.0.0.1 has sources
+  ansible.builtin.assert:
+    that: _evpn_monitoring_listen == '127.0.0.1' or _evpn_monitoring_sources | length > 0
+    fail_msg: >-
+      evpn_monitoring_listen_address {{ _evpn_monitoring_listen }} needs at least one allowed source in
+      evpn_monitoring_allowed_sources: the exporters have no authentication of their own.
+    quiet: true

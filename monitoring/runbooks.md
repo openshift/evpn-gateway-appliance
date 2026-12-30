@@ -54,10 +54,14 @@ none of that host's FRR alerts can fire. Prometheus's Targets page shows the scr
 without a successful scrape the alert clears even though nothing recovered. Turning
 `frr-metrics` off or tearing an appliance down also fires it: remove the target or silence it first.
 
-- Check that the appliance is up and reachable from Prometheus.
+- Check that the appliance is up and reachable from Prometheus. When `evpn_monitoring_listen_address` is set,
+  Prometheus's source address must be in `evpn_monitoring_allowed_sources`; a source outside it is refused.
+  `nft list table inet ega_metrics` shows the rules, and `systemctl status ega-metrics-firewall.service`
+  shows whether the firewall unit is up (the exporters stop with it).
 - On the appliance: `systemctl status frr-metrics.service` and
   `journalctl -u frr-metrics.service -n 50`; read it locally with
-  `curl -ksS --max-time 10 https://127.0.0.1:7573/metrics` (this alert needs an image with
+  `curl -ksS --max-time 10 https://127.0.0.1:7573/metrics` (use a specific `evpn_monitoring_listen_address` instead
+  when one is set; this alert needs an image with
   metallb/frr-k8s#528; those builds serve HTTPS).
 - A scrape slower than `scrape_timeout` also fails: compare `scrape_duration_seconds` with it.
   Scrape time grows by about 20ms per VRF (about 4s at 200 VRFs), so size `scrape_timeout` for

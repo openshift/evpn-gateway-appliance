@@ -4,6 +4,8 @@ After=payload-load.service
 Requires=payload-load.service
 
 [Service]
+# Loopback unless evpn_monitoring's drop-in sets another address (and a firewall that scopes the sources).
+Environment=EGA_METRICS_ADDRESS=127.0.0.1
 Type=simple
 Restart=always
 RestartSec=10
@@ -21,7 +23,7 @@ ExecStart=/usr/bin/podman run \
     --path.procfs=/host/proc \
     --path.sysfs=/host/sys \
     --path.rootfs=/rootfs \
-    --web.listen-address=127.0.0.1:9100 \
+    --web.listen-address=${EGA_METRICS_ADDRESS}:9100 \
     --no-collector.accelerator
 ExecStop=/usr/bin/podman stop node_exporter
 # --init keeps node_exporter off PID 1, where it exits 2 on SIGTERM; podman run then exits 143.

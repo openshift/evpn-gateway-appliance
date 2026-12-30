@@ -16,6 +16,11 @@
         name: evpn_cloud_infra
         tasks_from: validate
 
+    - name: Validate the metrics scrape settings
+      ansible.builtin.include_role:
+        name: evpn_monitoring
+        tasks_from: validate
+
 - name: Validate the on-prem appliance inputs
   hosts: onprem
   any_errors_fatal: true
@@ -26,4 +31,9 @@
     - name: Validate the on-prem appliance inputs
       ansible.builtin.include_role:
         name: evpn_onprem_appliance
+        tasks_from: validate
+
+    - name: Validate the metrics scrape settings
+      ansible.builtin.include_role:
+        name: evpn_monitoring
         tasks_from: validate

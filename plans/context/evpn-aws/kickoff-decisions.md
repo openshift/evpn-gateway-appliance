@@ -252,7 +252,7 @@ item for decisions 7, 8 and 13 to `@knobunc`.
   CORENET-7500; neither story's criteria include that work, and 7502 has not accepted it; proposed, pending the Jira edit: a new multihoming observability
   story (needing 7502's Ethernet segments) for the ES/DF series and DF alert, and its own optional story for IPsec
   status ([DF](https://github.com/openshift/evpn-gateway-appliance/pull/45#discussion_r4694286753), [IPsec](https://github.com/openshift/evpn-gateway-appliance/pull/45#discussion_r4694118382)); implementation/downstream ownership,
-  the FRR and `frr-metrics` payload (CORENET-7505/7506) under decision 10; endpoint privilege/access and its tests in CORENET-7704;
+  the FRR and `frr-metrics` payload (CORENET-7505/7506) under decision 10; endpoint privileges in CORENET-7704, endpoint binding/access and its tests in CORENET-7751;
   CloudWatch, scrape integration, dashboards, alerts and qualification in 7504. A different source
   needs amended Jira criteria. Selecting this source does not complete those requirements.
 

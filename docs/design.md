@@ -456,7 +456,7 @@ graph TB
         watchfrr --> bfdd["bfdd"]
         watchfrr --> staticd["staticd"]
         podman --> exporter["frr-metrics 127.0.0.1:7573"]
-        podman --> node["node_exporter :9100"]
+        podman --> node["node_exporter 127.0.0.1:9100"]
     end
 ```
 
@@ -494,10 +494,14 @@ while bgpd restarts and re-establishes BGP sessions (~5-10 seconds).
 ### Monitoring
 
 **frr-metrics**, the FRR image's own exporter, reads FRR state via vtysh and
-serves Prometheus metrics on `127.0.0.1:7573`. The FRR container shares
+serves Prometheus metrics on `127.0.0.1:7573` by default. The FRR container shares
 `/var/run/frr` to the host so the exporter can access vtysh sockets.
 
-**node_exporter** provides system metrics on `:9100`.
+**node_exporter** provides system metrics on `127.0.0.1:9100` by default.
+
+Both have no authentication. For scraping from the monitoring stack, `evpn_monitoring_listen_address` and
+`evpn_monitoring_allowed_sources` bind a chosen address and reject every other source with an nftables table
+(tech preview, IPv4 only; see the `evpn_monitoring` role README for what GA still needs).
 
 Both run as podman containers from systemd units in the bootc image;
 Ansible turns them on or off.

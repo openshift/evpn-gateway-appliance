@@ -8,6 +8,8 @@ ConditionPathIsDirectory=/run/frr
 StartLimitIntervalSec=0
 
 [Service]
+# Loopback unless evpn_monitoring's drop-in sets another address (and a firewall that scopes the sources).
+Environment=EGA_METRICS_ADDRESS=127.0.0.1
 Restart=always
 RestartSec=10
 # podman run exits 143 when podman stop ends the exporter. --init keeps the exporter off PID 1,
@@ -27,7 +29,7 @@ ExecStart=/usr/bin/podman run --pull=never --name frr-metrics --rm --init \
     --memory=256m \
     -v /etc/frr:/etc/frr:ro -v /var/run/frr:/var/run/frr:ro \
     --entrypoint /frr-metrics frr:embedded \
-    --metrics-bind-address=127.0.0.1 --metrics-port=7573 --disable-metrics-auth
+    --metrics-bind-address=${EGA_METRICS_ADDRESS} --metrics-port=7573 --disable-metrics-auth
 ExecStop=-/usr/bin/podman stop --ignore frr-metrics
 
 [Install]

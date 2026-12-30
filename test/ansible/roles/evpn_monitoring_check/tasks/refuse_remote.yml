@@ -1,0 +1,123 @@
+---
+# Simulate a failing host firewall without running any host rules or flushing the lab's ruleset.
+- name: Check the appliance has no active host nftables service before installing the fixture
+  ansible.builtin.systemd_service:
+    name: nftables.service
+  register: _evpn_monitoring_check_nft
+  failed_when: _evpn_monitoring_check_nft.status.ActiveState != 'inactive'
+
+- name: Check unsafe or ineffective wildcard configurations are refused
+  vars:
+    evpn_monitoring_listen_address: 0.0.0.0
+    evpn_monitoring_allowed_sources: [192.0.2.0/24]
+    evpn_monitoring_frr_exporter: true
+    evpn_monitoring_node_exporter: true
+  block:
+    - name: Create temporary drop-in directories
+      ansible.builtin.file:
+        path: "/run/systemd/system/{{ item }}.service.d"
+        state: directory
+        mode: "0755"
+      loop: [nftables, node-exporter]
+
+    - name: Make the test firewall do nothing except fail its reload
+      ansible.builtin.copy:
+        dest: /run/systemd/system/nftables.service.d/90-ega-test.conf
+        mode: "0644"
+        content: |
+          [Service]
+          ExecStart=
+          ExecStart=/usr/bin/true
+          ExecStop=
+          ExecReload=
+          ExecReload=/usr/bin/false
+
+    - name: Start the test firewall
+      ansible.builtin.systemd_service:
+        name: nftables.service
+        daemon_reload: true
+        state: started
+
+    - name: Attempt remote exposure with the test firewall active
+      block:
+        - name: Request wildcard listeners
+          ansible.builtin.include_role:
+            name: network.evpn_gateway.evpn_monitoring
+        - name: Fail if the role allowed remote exposure
+          ansible.builtin.fail:
+            msg: Accepted an active host firewall
+      rescue:
+        - name: Check the role refused the host firewall
+          ansible.builtin.assert:
+            that: "'requires nftables.service' in ansible_failed_result.msg"
+
+    - name: Trigger the failed reload
+      ansible.builtin.command: systemctl reload nftables.service
+      register: _evpn_monitoring_check_reload
+      changed_when: false
+      failed_when: _evpn_monitoring_check_reload.rc == 0
+
+    - name: Check the failed reload left the firewall service active
+      ansible.builtin.systemd_service:
+        name: nftables.service
+      register: _evpn_monitoring_check_after_reload
+      failed_when: _evpn_monitoring_check_after_reload.status.ActiveState != 'active'
+
+    - name: Check the exporters are still serving on loopback
+      ansible.builtin.include_tasks: probe.yml
+      vars:
+        _probe_from: "{{ inventory_hostname }}"
+        _probe_address: 127.0.0.1
+        _probe_expect: true
+        _probe_what: loopback after failed host firewall reload
+
+    - name: Check the scraper still cannot connect after the failed reload
+      ansible.builtin.include_tasks: probe.yml
+      vars:
+        _probe_from: "{{ _evpn_monitoring_check_scraper }}"
+        _probe_address: "{{ _evpn_monitoring_check_address }}"
+        _probe_expect: false
+        _probe_what: failed host firewall reload
+
+    - name: Stop the test firewall
+      ansible.builtin.systemd_service:
+        name: nftables.service
+        state: stopped
+
+    - name: Simulate an older node-exporter unit that always binds loopback
+      ansible.builtin.copy:
+        dest: /run/systemd/system/node-exporter.service.d/90-ega-test.conf
+        mode: "0644"
+        content: |
+          [Service]
+          Environment=EGA_METRICS_ADDRESS=127.0.0.1
+
+    - name: Attempt remote exposure with the loopback-only unit
+      block:
+        - name: Request wildcard listeners on the older image
+          ansible.builtin.include_role:
+            name: network.evpn_gateway.evpn_monitoring
+        - name: Fail if the role accepted a loopback-only listener
+          ansible.builtin.fail:
+            msg: Accepted loopback for a wildcard listener
+      rescue:
+        - name: Check the role diagnosed the older unit
+          ansible.builtin.assert:
+            that:
+              - "'node-exporter.service did not bind' in ansible_failed_result.msg"
+              - "'Upgrade the appliance image' in ansible_failed_result.msg"
+  always:
+    - name: Stop the fixture before restoring the host unit
+      ansible.builtin.systemd_service:
+        name: nftables.service
+        state: stopped
+
+    - name: Remove the test drop-ins
+      ansible.builtin.file:
+        path: "/run/systemd/system/{{ item }}.service.d/90-ega-test.conf"
+        state: absent
+      loop: [nftables, node-exporter]
+
+    - name: Reload the original units
+      ansible.builtin.systemd_service:
+        daemon_reload: true

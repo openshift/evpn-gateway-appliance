@@ -193,9 +193,9 @@ The archived full prototype and reference exporter retain broader experiments an
 Red Hat runtime evidence; those results do not qualify #528. Maintainers merged
 [#519](https://github.com/metallb/frr-k8s/pull/519) and support shared exporter reuse without divergent
 behavior/metrics. Downstream delivery and appliance qualification remain. DF alerts [are CORENET-7502's per Jira](frr-metrics-plan.md#e-ethernet-segment-and-df-m) and
-endpoint access CORENET-7704's; payload/runtime choices remain under decision 10.
+endpoint privileges CORENET-7704's and endpoint binding and access CORENET-7751's; payload/runtime choices remain under decision 10.
 
-Coordinate endpoint binding/authentication and privilege changes with CORENET-7704,
+Coordinate privilege changes with CORENET-7704 and endpoint binding/access changes with CORENET-7751,
 including its permitted/rejected-access CI evidence. None of this is a prerequisite for
 source CI.
 

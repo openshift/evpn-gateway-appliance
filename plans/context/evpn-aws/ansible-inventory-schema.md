@@ -33,7 +33,9 @@ a      evpn_bgp_workload_asn                                bgp.workload_asn
 a      evpn_bgp_workload_label                              frr_kubernetes_label
 a      evpn_bgp_workload_namespace                          frr_kubernetes_namespace
 a      evpn_health_check_workload
+h      evpn_monitoring_allowed_sources
 h      evpn_monitoring_frr_exporter                         monitoring.frr_exporter
+h      evpn_monitoring_listen_address
 h      evpn_monitoring_node_exporter                        monitoring.node_exporter
 a      evpn_preflight_accept_internet_mode_limits           evpn_preflight_accept_internet_mode_limits
 a      evpn_preflight_workload_mtu                          evpn_preflight_workload_mtu

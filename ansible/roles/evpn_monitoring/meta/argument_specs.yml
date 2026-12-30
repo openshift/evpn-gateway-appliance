@@ -1,9 +1,13 @@
 ---
 argument_specs:
   main:
-    short_description: Turn the appliance image's FRR and node exporters on or off.
+    short_description: Turn the appliance image's FRR and node exporters on or off, and choose where they listen.
     description:
       - Masks or unmasks the appliance image's frr-metrics.service and node-exporter.service.
+      - By default both listen on 127.0.0.1 only. An evpn_monitoring_listen_address other than 127.0.0.1 loads an
+        nftables firewall that rejects the exporters' ports (7573, 9100) from every source but
+        evpn_monitoring_allowed_sources (IPv4 only; the exporters serve without authentication, and node-exporter
+        without encryption).
     options:
       evpn_monitoring_frr_exporter:
         type: bool
@@ -13,3 +17,16 @@ argument_specs:
         type: bool
         default: true
         description: Run node-exporter.service; false stops and masks it.
+      evpn_monitoring_listen_address:
+        type: str
+        default: 127.0.0.1
+        description: >-
+          IPv4 address both exporters bind (0.0.0.0 for all). Any address other than 127.0.0.1 needs
+          evpn_monitoring_allowed_sources.
+      evpn_monitoring_allowed_sources:
+        type: list
+        elements: str
+        default: []
+        description: >-
+          IPv4 addresses or CIDRs that may reach the exporters' ports when evpn_monitoring_listen_address is other
+          than 127.0.0.1; the firewall rejects every other source. Loopback is always allowed.

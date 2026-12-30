@@ -49,6 +49,12 @@ evpn_stretches:
 
 # ── Monitoring ────────────────────────────────────────────────
 # Host-scoped evpn_monitoring_frr_exporter and evpn_monitoring_node_exporter default to true.
+# Both exporters bind loopback by default. To scrape them from the monitoring stack, set per host (host_vars)
+# an address and the sources that may reach ports 7573 and 9100; the exporters have no authentication, so the
+# role loads a firewall that rejects every other source and refuses a non-loopback address without sources.
+# An address belongs to one host; 0.0.0.0 binds every address.
+# evpn_monitoring_listen_address: 192.0.2.10
+# evpn_monitoring_allowed_sources: [198.51.100.7/32]
 
 # ── AWS admin-plane access (evpn_aws_infra role) ───────────────
 # evpn_aws_admin_cidr: 203.0.113.4/32   # required by provision-aws.yml, no safe default (source-audit.md §1).

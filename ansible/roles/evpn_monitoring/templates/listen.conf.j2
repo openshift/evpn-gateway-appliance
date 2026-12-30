@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+# The exporter does not start unless the firewall that scopes its sources is loaded.
+[Unit]
+Requires=ega-metrics-firewall.service
+After=ega-metrics-firewall.service
+{% if _evpn_monitoring_listen != '0.0.0.0' %}
+# Start after the network is up, which usually has the address; a bind that loses the race is retried by the unit.
+Wants=network-online.target
+After=network-online.target
+{% endif %}
+
+[Service]
+Environment=EGA_METRICS_ADDRESS={{ _evpn_monitoring_listen }}
