@@ -11,6 +11,14 @@ evpn_aws_workload_vpc_cidr: 10.200.0.0/16  # noqa: var-naming[no-role-prefix]
 evpn_aws_instance_type: t3.small  # noqa: var-naming[no-role-prefix]
 evpn_aws_ssh_key_name: bgp-poc  # noqa: var-naming[no-role-prefix]
 
+# CloudFormation stack lifecycle. The stack name is always derived from the
+# project name. With evpn_aws_infra_stack_retain true the stack is kept as the
+# lifecycle owner (teardown deletes it with everything it owns); unset/false,
+# the stack is only a provisioning engine: after a successful create its
+# resources are marked for retention and the stack is deleted, leaving
+# tag-swept resources (the pre-CloudFormation operator model).
+evpn_aws_infra_stack_retain: false  # noqa: var-naming[no-role-prefix]
+
 # AMI — CentOS Stream 10 (set evpn_aws_ami to pin a specific image)
 # If empty, the role looks up the latest CentOS Stream 10 AMI.
 evpn_aws_ami: ""  # noqa: var-naming[no-role-prefix]

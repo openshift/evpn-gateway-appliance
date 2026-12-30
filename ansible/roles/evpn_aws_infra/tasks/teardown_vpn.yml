@@ -33,6 +33,9 @@
 
 # AWS refuses to delete a TGW with attachments, and a deleted VPN's TGW attachment can lag behind it. This also
 # waits out VPNs that were already deleting when teardown started.
+# amazon.aws has no module for the generic TGW attachments API; use the CLI
+# to look up the VPNs' attachments. The VPC-attachments module wraps a
+# different API whose filters reject resource-type and resource-id.
 - name: Wait for the project VPN connections' TGW attachments to be deleted
   ansible.builtin.command: >
     aws ec2 describe-transit-gateway-attachments --region {{ evpn_aws_region }}
@@ -48,7 +51,7 @@
     - not ansible_check_mode
     - _evpn_aws_infra_vpn_teardown_lookup.vpn_connections | length > 0
 
-# ec2_customer_gateway is only in community.aws; use the CLI rather than add that dependency.
+# amazon.aws has no customer-gateway module, so use the CLI to read them.
 - name: Find project VPN customer gateways
   ansible.builtin.command: >
     aws ec2 describe-customer-gateways --region {{ evpn_aws_region }}
@@ -59,6 +62,7 @@
   changed_when: false
   check_mode: false
 
+# amazon.aws has no customer-gateway module, so use the CLI to delete them.
 - name: Delete project VPN customer gateways
   ansible.builtin.command: >
     aws ec2 delete-customer-gateway --region {{ evpn_aws_region }}

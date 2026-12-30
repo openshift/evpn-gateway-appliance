@@ -1,11 +1,20 @@
 ---
 argument_specs:
   main:
-    short_description: Provision AWS infrastructure (2 VPCs, transit gateway, 2 EC2 routers, security groups).
+    short_description: Provision AWS infrastructure (2 VPCs, transit gateway, 2 EC2 routers, security groups) as one CloudFormation stack.
     description:
-      - Provisions the infra and workload VPCs, the transit gateway, the EC2 routers and their security groups.
-      - For IPsec, it also creates a Site-to-Site VPN per on-premises appliance; AWS generates the tunnel preshared keys, and tasks_from vpn_handoff reads them.
-      - Appliance BGP addresses, customer gateway inputs and tunnel records are read from the onprem hosts' inventory variables.
+      - >-
+        Renders one CloudFormation stack per project from the validated inputs and
+        creates it; the stack owns the infra and workload VPCs, the transit gateway,
+        the EC2 routers, their security groups and all routes.
+      - >-
+        For IPsec, the stack also creates a Site-to-Site VPN per on-premises
+        appliance; AWS generates the tunnel preshared keys, and tasks_from
+        vpn_handoff reads them.
+      - >-
+        Provisioning is create-only: it refuses when a project stack already
+        exists. Appliance BGP addresses, customer gateway inputs and tunnel records
+        are read from the onprem hosts' inventory variables.
     options: &role_options
       evpn_aws_region:
         type: str
@@ -31,6 +40,16 @@ argument_specs:
         type: str
         default: bgp-poc
         description: Name of an EC2 key pair for SSH access; must already exist in the target AWS account and region.
+      evpn_aws_infra_stack_retain:
+        type: bool
+        default: false
+        description: >-
+          CloudFormation stack lifecycle. The stack name is always derived from the project
+          name. True: the stack is kept as the lifecycle owner — teardown-aws.yml deletes it,
+          and reprovisioning refuses while it exists. False (default): the stack is only a
+          provisioning engine — after a successful create its resources are marked
+          DeletionPolicy: Retain and the stack is deleted, leaving tag-swept resources (the
+          pre-CloudFormation operator model; teardown sweeps them).
       evpn_aws_ami:
         type: str
         default: ""
@@ -55,6 +74,14 @@ argument_specs:
         type: str
         choices: [safe, unsafe]
         description: Intended underlay MTU regime; implementation remains pending.
+      evpn_aws_vpn_status_retries:
+        type: int
+        default: 30
+        description: Poll attempts for the vpn_status entry point's tunnel-UP wait. Lower it only in test lanes where DOWN is the expected outcome.
+      evpn_aws_vpn_status_delay:
+        type: int
+        default: 10
+        description: Seconds between the vpn_status entry point's tunnel-UP polls.
   validate:
     short_description: Validate AWS provisioning inputs without changing hosts or AWS
     description:

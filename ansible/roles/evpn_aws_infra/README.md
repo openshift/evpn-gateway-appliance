@@ -4,8 +4,44 @@ Provisions the AWS side of the EVPN fabric: infra and workload VPCs, a
 Transit Gateway connecting them, EC2 router instances in each, their
 security groups, and (via `tasks/teardown.yml`) tears it all down again.
 
+Provisioning creates ONE CloudFormation stack per project — named after the
+project — from
+[`templates/stack.yml.j2`](templates/stack.yml.j2), rendered from the same
+validated inputs. The stack owns every resource: a failed create rolls back,
+and `teardown-aws.yml` deletes the stacks (rolled-back ones included) before
+the tag-scoped safety-net sweep. Provisioning is create-only: it refuses when
+a project stack or VPC already exists, and rerunning it never becomes a stack
+update.
+
 See [`meta/argument_specs.yml`](meta/argument_specs.yml) for the full input
 schema.
+
+## Operating after provisioning
+
+The default (`evpn_aws_infra_stack_retain` false) leaves no stack to operate:
+the stack is only a provisioning engine. After a successful create and every
+validation, each resource is marked `DeletionPolicy: Retain` — associations
+included, because an unretained subnet association would rebind its subnet
+to the empty main table — and the stack is deleted, leaving the tag-swept
+resources under the same operator model as previous implementations. The
+reprovision refusal is then tag-based (project VPCs, both transports), and
+`teardown-aws.yml` sweeps by tag, deleting the explicit route tables before
+their VPCs. A failed create still rolls back cleanly, because retention is
+applied only after success; teardown deletes any stack a failed or
+interrupted run left behind.
+
+`evpn_aws_infra_stack_retain: true` opts into the stack-as-lifecycle-owner
+mode: the stack remains after provisioning, reprovisioning refuses while it
+exists, drift is visible through `aws cloudformation detect-stack-drift`,
+and `teardown-aws.yml` deletes it — rolled-back and failed ones included —
+before the tag-scoped sweep runs as the safety net. A stack update would
+reconcile the template over reality and can revert out-of-band changes; this
+role is create-only and never updates.
+
+Either way, everything the collection runs after provisioning is tag-based
+and never touches the stack: the generated `inventory/hosts.yml` drives the
+deploy/health playbooks against the appliances, and `vpn_handoff`/
+`vpn_status` read the VPNs by `Project` tag.
 
 ## AWS Site-to-Site VPN (`evpn_transport_type: aws_vpn`)
 
@@ -31,7 +67,7 @@ Keep AWS CLI client-side history disabled: `cli_history=enabled` records
 request/response bodies, including keys.
 
 Both tunnels pin the IKEv2 AES256-GCM-16/SHA2-256/DH14 profile and the lifetimes, rekey and DPD options in
-[`tasks/vpn.yml`](tasks/vpn.yml), and provisioning reads them back.
+[`templates/stack.yml.j2`](templates/stack.yml.j2), and provisioning reads them back.
 
 Each host in `onprem` gets its own customer gateway and VPN connection,
 tagged `Project: <project>` and `Name: <project>-cgw-<ip>` or `<project>-vpn-<ip>`, where
@@ -39,11 +75,15 @@ tagged `Project: <project>` and `Name: <project>-cgw-<ip>` or `<project>-vpn-<ip
 preflight requires distinct customer gateway IPs and inside networks across appliances
 (AWS requires inside networks unique per TGW). Each customer gateway uses a project-specific device name to prevent AWS deduplicating gateways across
 projects with the same IP and ASN ([CLI behavior](https://docs.aws.amazon.com/cli/latest/reference/ec2/create-customer-gateway.html)).
-Rerunning IPsec provisioning with any project VPN present fails at preflight before anything is created.
-Provisioning creates new VPCs and a TGW on every run, so after any failed run, run teardown-aws.yml first. Adding or removing an appliance needs teardown-aws.yml and
+Rerunning provisioning with a project stack or VPN present fails at preflight before anything is created.
+Provisioning creates a new stack on every run, so after any failed run, run teardown-aws.yml first. Adding or removing an appliance needs teardown-aws.yml and
 a new provisioning run: deploy fails when the project's VPNs don't match the appliances.
 
-The fresh TGW's defaults associate and propagate the VPN attachments to its default route table.
+For `aws_vpn` the fresh TGW keeps AWS's defaults, which associate and propagate the
+service-created VPN attachment to its default route table (the attachment's ID is not
+referenceable in a template). For WireGuard the TGW's default association and propagation
+are disabled and the role owns an explicit TGW route table with both VPC attachments
+associated and propagated and the static on-premises routes created natively.
 Both VPC route tables send each appliance's `evpn_bgp_ip/32` through the TGW;
 security groups admit those same prefixes. Each on-premises
 appliance advertises its own `/32` over BGP; `available` means AWS
@@ -82,13 +122,20 @@ For the health integration (`evpn_onprem_appliance` checks AWS telemetry by defa
 
 ## Permissions
 
-The preflight, handoff, telemetry and teardown run on the controller with `amazon.aws`, boto3/botocore and AWS
-credentials; the handoff and teardown also need the AWS CLI. IPsec provisioning adds `ec2:CreateCustomerGateway`,
-`ec2:CreateVpnConnection` and `ec2:CreateTags` on those two resource types, first used after the VPCs and TGW
-exist. It and the controller tasks need `ec2:DescribeVpnConnections` (provisioning, handoff, telemetry and teardown),
-`ec2:DescribeTransitGateways` (handoff), `ec2:DescribeCustomerGateways` (provisioning, handoff and teardown),
-and, for teardown with every transport, `ec2:DeleteVpnConnection`, `ec2:DescribeTransitGatewayAttachments` and
-`ec2:DeleteCustomerGateway`.
+The preflight, handoff, telemetry, the stack lifecycle and teardown run on the
+controller with `amazon.aws`, boto3/botocore, AWS credentials and the AWS CLI.
+Provisioning creates everything through CloudFormation: `cloudformation:CreateStack`,
+`cloudformation:DescribeStacks`, `cloudformation:DescribeStackEvents`, plus — through
+the stack's service role — the EC2 create calls for VPCs, subnets, internet gateways,
+route tables, the Transit Gateway and its attachments, security groups, instances,
+customer gateways and VPN connections, with `ec2:CreateTags` on those resource types.
+It also needs `ec2:DescribeImages` (AMI lookup), `ec2:DescribeVpnConnections`
+(provisioning readback, handoff, telemetry and teardown),
+`ec2:DescribeCustomerGateways` (provisioning, handoff and teardown), and
+`ec2:DescribeInstances` (router readback). Teardown adds
+`cloudformation:DeleteStack`, and — for the safety-net sweep with every transport —
+`ec2:DeleteVpnConnection`, `ec2:DescribeTransitGateways`,
+`ec2:DescribeTransitGatewayAttachments` and `ec2:DeleteCustomerGateway`.
 
 ## Required: `evpn_aws_admin_cidr`
 
@@ -108,8 +155,16 @@ Inputs use the shared `evpn_aws_` and `evpn_transport_` names. Returned
 
 ## Known limitations (tracked, not fixed by this role)
 
-- Uses `aws` CLI calls instead of `amazon.aws` modules for provisioning (Python 3.14
-  compatibility was the prototype's rationale); `tasks/teardown.yml` mostly
-  uses `amazon.aws` modules (VPN teardown uses the CLI for TGW attachments and customer
-  gateways), so the two paths are inconsistent today.
+- The stack lifecycle runs through `amazon.aws.cloudformation`: the module's
+  state `present` converges, so the preflight refusal is the create-only guard,
+  and its `create_timeout` enforces the create budget server-side. The
+  customer-gateway and TGW-route-table operations stay on the AWS CLI:
+  `amazon.aws` ships no module for either.
+- For `aws_vpn` the TGW keeps AWS's default association/propagation, and the VPN
+  attachment's routes ride the AWS-managed default route table: a
+  CloudFormation resource cannot reference the service-created attachment to
+  associate or propagate it explicitly.
+- WireGuard on-premises routes in the infra VPC target the infra router's
+  instance ID: an `AWS::EC2::Instance` primary network interface is not a
+  GetAtt attribute.
 - VPN supports TGW only; a VGW would need provisioning, routing and handoff changes.
