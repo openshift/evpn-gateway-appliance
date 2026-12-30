@@ -32,10 +32,17 @@
       {{ groups['onprem'] | map('extract', hostvars, 'evpn_bgp_ip')
          | map('regex_replace', '$', '/32') | list }}
     _evpn_aws_infra_infra_subnet_cidr: "{{ evpn_aws_infra_vpc_cidr | ansible.utils.ipsubnet(24, 1) }}"
-    _evpn_aws_infra_workload_subnet_cidr: "{{ evpn_aws_workload_vpc_cidr | ansible.utils.ipsubnet(24, 1) }}"
+    # Match the OpenShift installer for one AZ with external publishing:
+    # the private and public subnets each use one quarter of the VPC.
+    _evpn_aws_infra_workload_subnet_prefix: "{{ (evpn_aws_workload_vpc_cidr | ansible.utils.ipv4('prefix') | int) + 2 }}"
+
+- name: Set the workload subnet CIDR facts
+  # Separate tasks: a set_fact cannot reference another value it sets itself.
+  ansible.builtin.set_fact:
+    _evpn_aws_infra_workload_subnet_cidr: "{{ evpn_aws_workload_vpc_cidr | ansible.utils.ipsubnet(_evpn_aws_infra_workload_subnet_prefix, 0) }}"
+    _evpn_aws_infra_workload_public_subnet_cidr: "{{ evpn_aws_workload_vpc_cidr | ansible.utils.ipsubnet(_evpn_aws_infra_workload_subnet_prefix, 1) }}"
 
 - name: Set the security-group fabric CIDR facts
-  # Separate task: a set_fact cannot reference another value it sets itself.
   ansible.builtin.set_fact:
     _evpn_aws_infra_sg_fabric_cidrs: >-
       {{ [evpn_aws_infra_vpc_cidr, evpn_aws_workload_vpc_cidr] + _evpn_aws_infra_onprem_prefixes }}
@@ -187,6 +194,8 @@
       - _evpn_aws_infra_stack.WorkloadVpcId is match('^vpc-')
       - _evpn_aws_infra_stack.TgwId is match('^tgw-')
       - _evpn_aws_infra_stack.InfraRouterId is match('^i-')
+      - _evpn_aws_infra_stack.WorkloadPrivateSubnetId is match('^subnet-')
+      - _evpn_aws_infra_stack.WorkloadPublicSubnetId is match('^subnet-')
     fail_msg: The stack did not report the expected resource IDs.
 
 - name: Get the routers' addresses
@@ -218,6 +227,8 @@
       ║   AWS Infrastructure Deployed                        ║
       ╠═══════════════════════════════════════════════════════╣
       ║   Infra:    {{ _evpn_aws_infra_public_ip }} ({{ _evpn_aws_infra_private_ip }})
+      ║   OpenShift private subnet: {{ _evpn_aws_infra_stack.WorkloadPrivateSubnetId }}
+      ║   OpenShift public subnet:  {{ _evpn_aws_infra_stack.WorkloadPublicSubnetId }}
       ╚═══════════════════════════════════════════════════════╝
 
 # The only tagged tasks in the role: the API-only test lane skips these

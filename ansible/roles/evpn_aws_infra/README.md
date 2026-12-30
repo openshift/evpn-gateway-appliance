@@ -136,7 +136,12 @@ It also needs `ec2:DescribeImages` (AMI lookup), `ec2:DescribeVpnConnections`
 `ec2:DescribeInstances` (router readback). Teardown adds
 `cloudformation:DeleteStack`, and — for the safety-net sweep with every transport —
 `ec2:DeleteVpnConnection`, `ec2:DescribeTransitGateways`,
-`ec2:DescribeTransitGatewayAttachments` and `ec2:DeleteCustomerGateway`.
+`ec2:DescribeTransitGatewayAttachments` and `ec2:DeleteCustomerGateway`. The
+workload VPC's NAT gateway and its address are stack resources, so provisioning
+and teardown need no extra permissions for them; teardown's safety-net sweep
+additionally needs `ec2:DescribeNatGateways`, `ec2:DeleteNatGateway`,
+`ec2:DescribeAddresses` and `ec2:ReleaseAddress` for the unlikely case a
+partial run left them outside the stack.
 
 ## Required: `evpn_aws_admin_cidrs`
 

@@ -136,10 +136,53 @@ Resources:
       VpcId: !Ref WorkloadVpc
       CidrBlock: {{ _evpn_aws_infra_workload_subnet_cidr }}
       AvailabilityZone: !Sub "${AWS::Region}a"
+      Tags:
+        - Key: Name
+          Value: {{ evpn_aws_project_name }}-workload-private
+        - Key: Project
+          Value: {{ evpn_aws_project_name }}
+
+  WorkloadPublicSubnet:
+    Type: AWS::EC2::Subnet
+{% if _evpn_aws_infra_stack_retain | default(false) %}
+    DeletionPolicy: Retain
+{% endif %}
+    Properties:
+      VpcId: !Ref WorkloadVpc
+      CidrBlock: {{ _evpn_aws_infra_workload_public_subnet_cidr }}
+      AvailabilityZone: !Sub "${AWS::Region}a"
       MapPublicIpOnLaunch: true
       Tags:
         - Key: Name
           Value: {{ evpn_aws_project_name }}-workload-public
+        - Key: Project
+          Value: {{ evpn_aws_project_name }}
+
+  WorkloadNatEip:
+    Type: AWS::EC2::EIP
+{% if _evpn_aws_infra_stack_retain | default(false) %}
+    DeletionPolicy: Retain
+{% endif %}
+    DependsOn: WorkloadIgwAttachment
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: {{ evpn_aws_project_name }}-workload-nat
+        - Key: Project
+          Value: {{ evpn_aws_project_name }}
+
+  WorkloadNatGateway:
+    Type: AWS::EC2::NatGateway
+{% if _evpn_aws_infra_stack_retain | default(false) %}
+    DeletionPolicy: Retain
+{% endif %}
+    Properties:
+      AllocationId: !GetAtt WorkloadNatEip.AllocationId
+      SubnetId: !Ref WorkloadPublicSubnet
+      Tags:
+        - Key: Name
+          Value: {{ evpn_aws_project_name }}-workload-nat
         - Key: Project
           Value: {{ evpn_aws_project_name }}
 
@@ -191,9 +234,42 @@ Resources:
 {% if _evpn_aws_infra_stack_retain | default(false) %}
     DeletionPolicy: Retain
 {% endif %}
-    DependsOn: WorkloadIgwAttachment
+    DependsOn: WorkloadNatGateway
     Properties:
       RouteTableId: !Ref WorkloadRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref WorkloadNatGateway
+
+  WorkloadPublicRouteTable:
+    Type: AWS::EC2::RouteTable
+{% if _evpn_aws_infra_stack_retain | default(false) %}
+    DeletionPolicy: Retain
+{% endif %}
+    Properties:
+      VpcId: !Ref WorkloadVpc
+      Tags:
+        - Key: Name
+          Value: {{ evpn_aws_project_name }}-workload-public
+        - Key: Project
+          Value: {{ evpn_aws_project_name }}
+
+  WorkloadPublicSubnetAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+{% if _evpn_aws_infra_stack_retain | default(false) %}
+    DeletionPolicy: Retain
+{% endif %}
+    Properties:
+      SubnetId: !Ref WorkloadPublicSubnet
+      RouteTableId: !Ref WorkloadPublicRouteTable
+
+  WorkloadPublicDefaultRoute:
+    Type: AWS::EC2::Route
+{% if _evpn_aws_infra_stack_retain | default(false) %}
+    DeletionPolicy: Retain
+{% endif %}
+    DependsOn: WorkloadIgwAttachment
+    Properties:
+      RouteTableId: !Ref WorkloadPublicRouteTable
       DestinationCidrBlock: 0.0.0.0/0
       GatewayId: !Ref WorkloadIgw
 
@@ -504,8 +580,12 @@ Outputs:
     Value: !Ref WorkloadVpc
   InfraSubnetId:
     Value: !Ref InfraSubnet
-  WorkloadSubnetId:
+  WorkloadPrivateSubnetId:
     Value: !Ref WorkloadSubnet
+  WorkloadPublicSubnetId:
+    Value: !Ref WorkloadPublicSubnet
+  WorkloadNatGatewayId:
+    Value: !Ref WorkloadNatGateway
   InfraRouteTableId:
     Value: !Ref InfraRouteTable
   WorkloadRouteTableId:

@@ -41,7 +41,8 @@ BASE_CONTEXT = {
     "evpn_aws_infra_vpc_cidr": "10.100.0.0/16",
     "evpn_aws_workload_vpc_cidr": "10.200.0.0/16",
     "_evpn_aws_infra_infra_subnet_cidr": "10.100.0.0/24",
-    "_evpn_aws_infra_workload_subnet_cidr": "10.200.0.0/24",
+    "_evpn_aws_infra_workload_subnet_cidr": "10.200.0.0/18",
+    "_evpn_aws_infra_workload_public_subnet_cidr": "10.200.64.0/18",
     "_evpn_aws_infra_ami_id": "ami-00000000000000001",
     "_evpn_aws_infra_admin_cidrs": ["198.51.100.7/32"],
     "evpn_aws_instance_type": "t3.small",
@@ -80,8 +81,10 @@ VPN_CONTEXT = dict(
 SHARED_RESOURCES = {
     "InfraVpc", "InfraSubnet", "InfraIgw", "InfraIgwAttachment", "InfraRouteTable",
     "InfraSubnetAssociation", "InfraDefaultRoute", "InfraToWorkloadRoute",
-    "WorkloadVpc", "WorkloadSubnet", "WorkloadIgw", "WorkloadIgwAttachment",
+    "WorkloadVpc", "WorkloadSubnet", "WorkloadPublicSubnet", "WorkloadIgw", "WorkloadIgwAttachment",
+    "WorkloadNatEip", "WorkloadNatGateway",
     "WorkloadRouteTable", "WorkloadSubnetAssociation", "WorkloadDefaultRoute",
+    "WorkloadPublicRouteTable", "WorkloadPublicSubnetAssociation", "WorkloadPublicDefaultRoute",
     "WorkloadToInfraRoute", "Tgw", "InfraTgwAttachment", "WorkloadTgwAttachment",
     "InfraRouterSg", "InfraRouter",
 }

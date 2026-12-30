@@ -191,7 +191,9 @@
       ansible.builtin.include_tasks: ../serving-route-table.yml
       vars:
         _ega_rt_vpc_id: "{{ _ega_vpn_vpcs.vpcs | selectattr('cidr_block', 'equalto', '10.200.0.0/16') | map(attribute='id') | first }}"
-        _ega_rt_subnet_id: "{{ _ega_vpn_subnets.subnets | selectattr('vpc_id', 'equalto', _ega_rt_vpc_id) | map(attribute='id') | first }}"
+        _ega_rt_subnet_id: "{{ _ega_vpn_subnets.subnets
+             | selectattr('tags.Name', 'equalto', _ega_vpn_project ~ '-workload-private')
+             | map(attribute='id') | first }}"
 
     - name: Set the Workload route-table facts
       ansible.builtin.set_fact:

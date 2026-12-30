@@ -81,7 +81,7 @@
     region: "{{ evpn_aws_region }}"
     filters:
       "tag:Project": "{{ evpn_aws_project_name }}"
-      instance-state-name: ["running", "stopped"]
+      instance-state-name: ["pending", "running", "stopping", "stopped", "shutting-down"]
   register: _evpn_aws_infra_instances
 
 - name: Terminate EC2 instances
@@ -101,6 +101,41 @@
     filters:
       "tag:Project": "{{ evpn_aws_project_name }}"
   register: _evpn_aws_infra_tgws
+
+- name: Find workload NAT gateways
+  amazon.aws.ec2_vpc_nat_gateway_info:
+    region: "{{ evpn_aws_region }}"
+    filters:
+      "tag:Project": "{{ evpn_aws_project_name }}"
+      state: [pending, available, deleting, failed]
+  register: _evpn_aws_infra_nat_gateways
+
+- name: Delete workload NAT gateways
+  amazon.aws.ec2_vpc_nat_gateway:
+    region: "{{ evpn_aws_region }}"
+    nat_gateway_id: "{{ item.nat_gateway_id }}"
+    state: absent
+    wait: true
+  loop: "{{ _evpn_aws_infra_nat_gateways.result | default([]) }}"
+  loop_control:
+    label: "{{ item.nat_gateway_id }}"
+
+- name: Find project Elastic IPs
+  amazon.aws.ec2_eip_info:
+    region: "{{ evpn_aws_region }}"
+    filters:
+      "tag:Project": "{{ evpn_aws_project_name }}"
+  register: _evpn_aws_infra_eips
+
+- name: Release project Elastic IPs
+  amazon.aws.ec2_eip:
+    region: "{{ evpn_aws_region }}"
+    public_ip: "{{ item.public_ip }}"
+    release_on_disassociation: true
+    state: absent
+  loop: "{{ _evpn_aws_infra_eips.addresses | default([]) }}"
+  loop_control:
+    label: "{{ item.allocation_id }}"
 
 - name: Find TGW attachments on the project Transit Gateways
   amazon.aws.ec2_transit_gateway_vpc_attachment_info:
