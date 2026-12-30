@@ -19,4 +19,6 @@ route cleanup timer. Configuration updates are applied live.
 
 The `teardown` entry point reconciles a minimal configuration through the same
 validation and reload flow. FRR stays enabled and running, with its daemon
-configuration and runtime state retained.
+configuration and runtime state retained. FRR cannot delete an interface that
+still exists, so the minimal configuration keeps a bare stanza for each
+configured interface that is present and removes only its settings.

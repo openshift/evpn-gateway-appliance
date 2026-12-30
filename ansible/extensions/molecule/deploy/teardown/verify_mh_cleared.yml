@@ -1,0 +1,19 @@
+---
+- name: Verify the multihoming settings were cleared
+  hosts: onprem
+  gather_facts: false
+  tasks:
+    - name: Read FRR state
+      ansible.builtin.include_tasks: read_frr.yml
+
+    - name: Check the multihoming interface after teardown
+      ansible.builtin.stat:
+        path: /sys/class/net/cpe
+      register: _cpe_after
+
+    - name: No multihoming settings remain and the interface survives
+      ansible.builtin.assert:
+        that:
+          - _cpe_after.stat.exists
+          - _frr_running.stdout is not search('(?m)^\\s*evpn mh ')
+          - (_frr_saved.content | b64decode) is not search('(?m)^\\s*evpn mh ')

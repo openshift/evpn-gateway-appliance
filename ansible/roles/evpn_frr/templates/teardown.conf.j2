@@ -1,0 +1,8 @@
+frr defaults traditional
+!
+{% for name in _evpn_frr_configured_interfaces.stdout_lines %}
+interface {{ name }}
+exit
+!
+{% endfor %}
+end
