@@ -357,31 +357,6 @@ Resources:
         - Key: Project
           Value: {{ evpn_aws_project_name }}
 
-  WorkloadRouterSg:
-    Type: AWS::EC2::SecurityGroup
-{% if _evpn_aws_infra_stack_retain | default(false) %}
-    DeletionPolicy: Retain
-{% endif %}
-    Properties:
-      GroupDescription: FRR router in Workload VPC
-      VpcId: !Ref WorkloadVpc
-      SecurityGroupIngress:
-{% for _cidr in _evpn_aws_infra_admin_cidrs %}
-        - IpProtocol: tcp
-          FromPort: 22
-          ToPort: 22
-          CidrIp: {{ _cidr }}
-{% endfor %}
-{% for _cidr in _evpn_aws_infra_sg_fabric_cidrs %}
-        - IpProtocol: "-1"
-          CidrIp: {{ _cidr }}
-{% endfor %}
-      Tags:
-        - Key: Name
-          Value: {{ evpn_aws_project_name }}-workload-router-sg
-        - Key: Project
-          Value: {{ evpn_aws_project_name }}
-
   InfraRouter:
     Type: AWS::EC2::Instance
 {% if _evpn_aws_infra_stack_retain | default(false) %}
@@ -402,29 +377,6 @@ Resources:
       Tags:
         - Key: Name
           Value: {{ evpn_aws_project_name }}-infra-router
-        - Key: Project
-          Value: {{ evpn_aws_project_name }}
-
-  WorkloadRouter:
-    Type: AWS::EC2::Instance
-{% if _evpn_aws_infra_stack_retain | default(false) %}
-    DeletionPolicy: Retain
-{% endif %}
-    Properties:
-      ImageId: {{ _evpn_aws_infra_ami_id }}
-      InstanceType: {{ evpn_aws_instance_type }}
-      KeyName: {{ evpn_aws_ssh_key_name }}
-      NetworkInterfaces:
-        - DeviceIndex: 0
-          SubnetId: !Ref WorkloadSubnet
-          AssociatePublicIpAddress: true
-          DeleteOnTermination: true
-          GroupSet:
-            - !Ref WorkloadRouterSg
-      SourceDestCheck: false
-      Tags:
-        - Key: Name
-          Value: {{ evpn_aws_project_name }}-workload-router
         - Key: Project
           Value: {{ evpn_aws_project_name }}
 
@@ -566,8 +518,6 @@ Outputs:
     Value: !Ref WorkloadTgwAttachment
   InfraRouterId:
     Value: !Ref InfraRouter
-  WorkloadRouterId:
-    Value: !Ref WorkloadRouter
 {% if evpn_transport_type == 'wireguard' %}
   TgwRouteTableId:
     Value: !Ref TgwRouteTable

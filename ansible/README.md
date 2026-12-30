@@ -110,8 +110,8 @@ ANSIBLE_CONFIG=/path/to/private/ansible.cfg \
 # appliance's management address (the file's defaults suit a local dry run).
 # Provision AWS infra and generate the relay's addresses (run at least once):
 ansible-playbook playbooks/provision_aws.yml
-# Note: this still provisions the legacy workload router, which the native
-# deploy does not configure (making it opt-in is a follow-up); discovery
+# Note: only the cloud appliance is provisioned; the optional lab workload
+# VM is a test-collection opt-in (see test/ansible/README.md). Discovery
 # reaches the OCP cluster over the connectivity your environment provides.
 # The cloud infra role discovers OCP frr-k8s peers, then deploys the relay and appliance:
 ansible-playbook playbooks/deploy.yml
@@ -292,7 +292,7 @@ ownership):
   AAP's supported EE lacks.
 - The image's exporters bind loopback and are unauthenticated; scraping them from another
   host is not supported yet.
-- Hosts without the appliance image, such as `provision_aws.yml`'s CentOS cloud routers,
+- Hosts without the appliance image, such as `provision_aws.yml`'s CentOS cloud appliance,
   run no exporters.
 - Collection shape (layout) and publication channel are unresolved.
 - The router AMI is selected by a "latest CentOS Stream 10" lookup, not a

@@ -1,6 +1,6 @@
 ---
 # ═══════════════════════════════════════════════════════════════════════
-# Provision AWS infrastructure: 2 VPCs + TGW + 2 EC2 instances, as ONE
+# Provision AWS infrastructure: 2 VPCs + TGW + 1 cloud appliance, as ONE
 # CloudFormation stack per project
 #
 # The stack owns every resource: the VPCs, subnets, internet gateways and
@@ -187,7 +187,6 @@
       - _evpn_aws_infra_stack.WorkloadVpcId is match('^vpc-')
       - _evpn_aws_infra_stack.TgwId is match('^tgw-')
       - _evpn_aws_infra_stack.InfraRouterId is match('^i-')
-      - _evpn_aws_infra_stack.WorkloadRouterId is match('^i-')
     fail_msg: The stack did not report the expected resource IDs.
 
 - name: Get the routers' addresses
@@ -195,27 +194,21 @@
     region: "{{ _evpn_aws_infra_region }}"
     instance_ids:
       - "{{ _evpn_aws_infra_stack.InfraRouterId }}"
-      - "{{ _evpn_aws_infra_stack.WorkloadRouterId }}"
   register: _evpn_aws_infra_instances
 
-- name: Require both routers to be running
+- name: Require the router to be running
   ansible.builtin.assert:
-    that: _evpn_aws_infra_instances.instances | selectattr('state.name', 'equalto', 'running') | list | length == 2
-    fail_msg: The routers did not reach the running state.
+    that: _evpn_aws_infra_instances.instances | selectattr('state.name', 'equalto', 'running') | list | length == 1
+    fail_msg: The router did not reach the running state.
 
 - name: Set IP facts
   vars:
     _evpn_aws_infra_infra_instance: >-
       {{ _evpn_aws_infra_instances.instances
          | selectattr('instance_id', 'equalto', _evpn_aws_infra_stack.InfraRouterId) | first }}
-    _evpn_aws_infra_workload_instance: >-
-      {{ _evpn_aws_infra_instances.instances
-         | selectattr('instance_id', 'equalto', _evpn_aws_infra_stack.WorkloadRouterId) | first }}
   ansible.builtin.set_fact:
     _evpn_aws_infra_public_ip: "{{ _evpn_aws_infra_infra_instance.public_ip_address }}"
     _evpn_aws_infra_private_ip: "{{ _evpn_aws_infra_infra_instance.private_ip_address }}"
-    _evpn_aws_infra_workload_public_ip: "{{ _evpn_aws_infra_workload_instance.public_ip_address }}"
-    _evpn_aws_infra_workload_private_ip: "{{ _evpn_aws_infra_workload_instance.private_ip_address }}"
     cacheable: true
 
 - name: Display connection info
@@ -225,7 +218,6 @@
       ║   AWS Infrastructure Deployed                        ║
       ╠═══════════════════════════════════════════════════════╣
       ║   Infra:    {{ _evpn_aws_infra_public_ip }} ({{ _evpn_aws_infra_private_ip }})
-      ║   Workload: {{ _evpn_aws_infra_workload_public_ip }} ({{ _evpn_aws_infra_workload_private_ip }})
       ╚═══════════════════════════════════════════════════════╝
 
 # The only tagged tasks in the role: the API-only test lane skips these
@@ -233,13 +225,6 @@
 - name: Wait for SSH on Infra
   ansible.builtin.wait_for:
     host: "{{ _evpn_aws_infra_public_ip }}"
-    port: 22
-    timeout: 300
-  tags: ["ssh_wait"]
-
-- name: Wait for SSH on Workload
-  ansible.builtin.wait_for:
-    host: "{{ _evpn_aws_infra_workload_public_ip }}"
     port: 22
     timeout: 300
   tags: ["ssh_wait"]

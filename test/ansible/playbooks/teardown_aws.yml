@@ -1,0 +1,15 @@
+---
+# Tear down the AWS lab workload (the dual-ENI instance, its SSH address and
+# security groups — everything tagged EGALab under the project). Run this
+# BEFORE the product teardown_aws.yml: the workload's ENIs sit in the stack's
+# subnets, so the stack teardown would block on them.
+- name: Tear down the AWS lab workload
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: false
+  tasks:
+    - name: Remove lab AWS resources
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_aws_emulated
+        tasks_from: teardown

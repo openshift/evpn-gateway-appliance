@@ -1,0 +1,18 @@
+---
+# Provision the AWS side of the lab run: the workload instance,
+# controller-driven through evpn_aws_emulated's default entry point.
+- name: Provision the lab workload instance
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: false
+  any_errors_fatal: true
+  pre_tasks:
+    - name: Resolve the work path
+      ansible.builtin.include_role:
+        name: network.evpn_gateway.evpn_preflight
+        tasks_from: work_path
+  tasks:
+    - name: Provision the lab workload instance
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_aws_emulated

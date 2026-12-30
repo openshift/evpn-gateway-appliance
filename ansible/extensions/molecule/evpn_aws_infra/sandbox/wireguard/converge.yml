@@ -122,15 +122,15 @@
           "tag:Project": "{{ _ega_wg_project }}"
       register: _ega_wg_subnets
 
-    - name: Require the provisioned routers
+    - name: Require the provisioned router
       ansible.builtin.assert:
         that:
-          - _ega_wg_instances.instances | length == 2
-          - _ega_wg_instances.instances | selectattr('source_dest_check', 'equalto', false) | list | length == 2
-          - _ega_wg_instances.instances | map(attribute='public_ip_address') | select('defined') | list | length == 2
-          - _ega_wg_instances.instances | map(attribute='private_ip_address') | select('defined') | list | length == 2
-          - _ega_wg_instances.instances | map(attribute='key_name') | select('equalto', _ega_key_name) | list | length == 2
-        fail_msg: The two routers are not running with public/private addresses, the run's key and source/dest check disabled.
+          - _ega_wg_instances.instances | length == 1
+          - _ega_wg_instances.instances | selectattr('source_dest_check', 'equalto', false) | list | length == 1
+          - _ega_wg_instances.instances | map(attribute='public_ip_address') | select('defined') | list | length == 1
+          - _ega_wg_instances.instances | map(attribute='private_ip_address') | select('defined') | list | length == 1
+          - _ega_wg_instances.instances | map(attribute='key_name') | select('equalto', _ega_key_name) | list | length == 1
+        fail_msg: The router is not running with public/private addresses, the run's key and source/dest check disabled.
 
     - name: Find the route table serving the Infra subnet
       ansible.builtin.include_tasks: ../serving-route-table.yml
@@ -269,24 +269,19 @@
       vars:
         # Select by the Name tag, not the group name: CloudFormation cannot
         # set a security group's group name (AWS generates it), so the Name
-        # tag is the stable identity of the router SGs.
+        # tag is the stable identity of the router SG.
         _ega_infra_sg: "{{ _ega_wg_sgs.security_groups | selectattr('tags.Name', 'equalto', _ega_wg_project ~ '-infra-router-sg') | first }}"
-        _ega_workload_sg: "{{ _ega_wg_sgs.security_groups | selectattr('tags.Name', 'equalto', _ega_wg_project ~ '-workload-router-sg') | first }}"
         _ega_infra_perms: "{{ _ega_infra_sg.ip_permissions }}"
-        _ega_workload_perms: "{{ _ega_workload_sg.ip_permissions }}"
         _ega_fabric_cidrs: ["10.100.0.0/16", "10.200.0.0/16", "10.44.44.1/32"]
       ansible.builtin.assert:
         that:
-          - _ega_wg_sgs.security_groups | length == 2
+          - _ega_wg_sgs.security_groups | length == 1
           - _ega_infra_perms | selectattr('ip_protocol', 'equalto', 'udp') | selectattr('from_port', 'equalto', 51820) | list | length == 1
-          - _ega_workload_perms | selectattr('ip_protocol', 'equalto', 'udp') | list | length == 0
           - _ega_infra_perms | selectattr('ip_protocol', 'equalto', 'tcp') | selectattr('from_port', 'equalto', 22)
             | map(attribute='ip_ranges') | flatten | map(attribute='cidr_ip') | list == [_ega_admin_cidr]
           - _ega_infra_perms | selectattr('ip_protocol', 'equalto', '-1') | map(attribute='ip_ranges') | flatten
             | map(attribute='cidr_ip') | select('in', _ega_fabric_cidrs) | list | length == 3
-          - _ega_workload_perms | selectattr('ip_protocol', 'equalto', '-1') | map(attribute='ip_ranges') | flatten
-            | map(attribute='cidr_ip') | select('in', _ega_fabric_cidrs) | list | length == 3
-        fail_msg: The security groups do not carry the expected admin, fabric and on-premises ingress.
+        fail_msg: The security group does not carry the expected admin, fabric and on-premises ingress.
 
     - name: Parse the generated inventory
       ansible.builtin.command:

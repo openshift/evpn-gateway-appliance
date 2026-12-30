@@ -18,12 +18,52 @@ emulated scenario lists a standalone VTEP in `cloud_workload`, runs
 `network.evpn_gateway_test.deploy_workload`, then `network.evpn_gateway.deploy`
 (the non-empty group keeps discovery out of the way).
 
+For an AWS lab, leave `cloud_workload` empty and run the same `deploy_workload`
+playbook with `-e evpn_test_aws_workload=true` using inventory that defines:
+
+- `evpn_test_aws_public_subnet`: the public subnet ID from the workload VPC
+  created by `network.evpn_gateway.provision_aws`.
+- `evpn_test_aws_workload_ami`: a Linux AMI with SSH.
+- `evpn_test_aws_workload_inventory`: an absolute path to a new YAML file in an
+  existing directory.
+- `evpn_aws_project_name`, `evpn_aws_ssh_key_name`, and `evpn_aws_admin_cidrs`:
+  the lab project, EC2 key pair, and allowed SSH source CIDRs. Use the same
+  `evpn_aws_region` and VPC CIDRs as provisioning.
+
+The playbook configures the new instance and writes its public SSH address and
+private VTEP address to the lab inventory. Pass that file as an additional `-i`
+source to `network.evpn_gateway.deploy`. To reconfigure the host, rerun
+`deploy_workload` with that file and omit the AWS opt-in. Use
+`network.evpn_gateway_test.teardown_aws` with the same project and region
+before `network.evpn_gateway.teardown_aws`, then remove the generated lab inventory.
+
+For an AWS lab, leave `cloud_workload` empty and run the same `deploy_workload`
+playbook with `-e evpn_test_aws_workload=true` using inventory that defines:
+
+- `evpn_test_aws_public_subnet`: the public subnet ID from the workload VPC
+  created by `network.evpn_gateway.provision_aws`.
+- `evpn_test_aws_workload_ami` and `evpn_test_aws_workload_ssh_user`: a Linux AMI
+  with SSH and its login user.
+- `evpn_test_aws_workload_inventory`: an absolute path to a new YAML file in an
+  existing directory.
+- `evpn_aws_project_name`, `evpn_aws_ssh_key_name`, and `evpn_aws_admin_cidrs`:
+  the lab project, EC2 key pair, and allowed SSH source CIDRs. Use the same
+  `evpn_aws_region` and VPC CIDRs as provisioning.
+
+The playbook configures the new instance and writes its public SSH address and
+private VTEP address to the lab inventory. Pass that file as an additional `-i`
+source to `network.evpn_gateway.deploy`. To reconfigure the host, rerun
+`deploy_workload` with that file and omit the AWS opt-in. Use
+`network.evpn_gateway_test.teardown_aws_workload` with the same project and region
+before `network.evpn_gateway.teardown_aws`, then remove the generated lab inventory.
+
 ## Roles
 
 | Role | Purpose |
 | --- | --- |
 | `evpn_onprem_appliance_sim` | Simulate the on-prem customer side the appliance attaches to: a VLAN trunk bridge, per-stretch VLAN sub-interfaces, and a network namespace per stretch acting as an on-prem host. `tasks/health_check.yml` asserts those hosts can reach the cloud gateway and, for IPsec, that the appliance drops the non-VPC test prefix and advertises only `evpn_bgp_ip/32` (AC3); `tasks/teardown_check.yml` checks what the appliance's teardown leaves. |
-| `evpn_cloud_workload` | Standalone workload VTEP for the emulated scenario. |
+| `evpn_emulated_workload` | Standalone workload VTEP for the emulated scenario (renamed from `evpn_cloud_workload`). |
+| `evpn_aws_emulated` | Live-AWS lab machinery: the dual-ENI workload instance provisioned from the project's stack (`main`) and the workload teardown (`teardown`). |
 | `evpn_aws_vpn_sim` | IPsec scenario only: two Libreswan responder connections per appliance VPN on the TGW plus FRR ASN 64512 advertising the VPC CIDRs plus the non-VPC test prefix 192.0.2.0/24 and installing the learned on-prem route. Uses the node image's FRR service. |
 | `evpn_kind_workload` | Kind-scenario workload fixtures: `tasks/cudn.yml` applies the primary CUDN and route advertisements as post-deploy test fixtures; `tasks/create_pod.yml` applies the agnhost pod on the primary CUDN and extracts its stretched address and MAC; `tasks/delete_pod.yml` removes it and waits for the deletion. |
 | `evpn_tests` | Kind-scenario assertions: `tasks/evpn_onprem_l2_reachability.yml` checks the appliance learned the pod's type-2 route and reaches its stretched address. |

@@ -1,12 +1,12 @@
 ---
 argument_specs:
   main:
-    short_description: Provision AWS infrastructure (2 VPCs, transit gateway, 2 EC2 routers, security groups) as one CloudFormation stack.
+    short_description: Provision AWS infrastructure for one cloud appliance as one CloudFormation stack.
     description:
       - >-
         Renders one CloudFormation stack per project from the validated inputs and
         creates it; the stack owns the infra and workload VPCs, the transit gateway,
-        the EC2 routers, their security groups and all routes.
+        the EC2 cloud appliance, its security group and all routes.
       - >-
         For IPsec, the stack also creates a Site-to-Site VPN per on-premises
         appliance; AWS generates the tunnel preshared keys, and tasks_from
@@ -42,7 +42,7 @@ argument_specs:
       evpn_aws_instance_type:
         type: str
         default: t3.small
-        description: EC2 instance type for the infra and workload routers.
+        description: EC2 instance type for the cloud appliance.
       evpn_aws_ssh_key_name:
         type: str
         default: bgp-poc

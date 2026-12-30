@@ -1,8 +1,8 @@
 # evpn_aws_infra
 
 Provisions the AWS side of the EVPN fabric: infra and workload VPCs, a
-Transit Gateway connecting them, EC2 router instances in each, their
-security groups, and (via `tasks/teardown.yml`) tears it all down again.
+Transit Gateway connecting them, and one EC2 instance for the cloud appliance
+with its security group. `tasks/teardown.yml` removes the provisioned resources.
 
 Provisioning creates ONE CloudFormation stack per project — named after the
 project — from
@@ -51,9 +51,9 @@ gateway ASNs (`evpn_bgp_asn`), a shared LACP edge and shared anycast stretch gat
 Advertise each appliance's `evpn_bgp_ip/32`;
 the workload imports both appliance ASNs. Real AWS multihoming forwarding remains unqualified.
 Creates, per on-premises appliance, a customer gateway and a dynamic-routing VPN connection with two
-tunnels on the role's Transit Gateway (TGW). AWS terminates IPsec; the EC2
-routers receive no UDP 500/4500 rules. WireGuard ingress and the routes through
-the infra EC2 instance apply only to WireGuard.
+tunnels on the role's Transit Gateway (TGW). AWS terminates IPsec; the cloud
+appliance receives no UDP 500/4500 rules. WireGuard ingress and the routes through
+the cloud appliance apply only to WireGuard.
 
 | Input (from each `onprem` host's inventory variables) | Default | Contract for `aws_vpn` |
 | --- | --- | --- |
@@ -154,9 +154,9 @@ disposable lab — never in CI.
 
 ## Inputs and returned facts
 
-Inputs use the shared `evpn_aws_` and `evpn_transport_` names. The routers'
-addresses are internal facts: provisioning writes them to `aws.generated.yml`
-beside the first inventory source instead of returning them.
+Inputs use the shared `evpn_aws_` and `evpn_transport_` names. The cloud
+appliance's addresses are internal facts: provisioning writes them to
+`aws.generated.yml` beside the first inventory source instead of returning them.
 
 ## Known limitations (tracked, not fixed by this role)
 

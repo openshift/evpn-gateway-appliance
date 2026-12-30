@@ -27,7 +27,7 @@
   tasks:
     - name: Run workload VTEP health checks
       ansible.builtin.include_role:
-        name: evpn_cloud_workload
+        name: evpn_emulated_workload
         tasks_from: health_check
 
 - name: Simulated on-prem health checks
