@@ -1,67 +1,248 @@
 ---
-# Generate WireGuard keys on first run, load from cache on subsequent runs.
-# Keys are stored in {{ playbook_dir }}/.wg-keys/keys.yml (gitignored).
+# Load the WireGuard keys from the controller cache (keys.yml in evpn_wireguard_key_cache_dir) when it exists. Otherwise read each private key from the wg0.conf
+# already on its hosts (the server key on the cloud_infra hosts, the client
+# key on the onprem hosts), so a rerun from a fresh controller, such as an execution environment, keeps
+# the tunnel's keys. Generate only a key that no host has. Either way the set is cached and loaded from the cache.
 # no_log: true throughout — these tasks handle private key material directly (source-audit.md §1).
+
+# evpn_wireguard_key_cache_dir, or the default its meta/argument_specs.yml entry describes.
+- name: Resolve the WireGuard key cache directory
+  ansible.builtin.set_fact:
+    _evpn_cloud_infra_wg_key_dir: >-
+      {{ (evpn_wireguard_key_cache_dir | string | expanduser) if evpn_wireguard_key_cache_dir is defined
+         else (_src ~ '/.wg-keys') if (_src is match('/') and _src is directory)
+         else ((_src | dirname) ~ '/.wg-keys') if (_src is match('/') and _src is exists)
+         else (playbook_dir ~ '/../.wg-keys') }}
+  vars:
+    _src: "{{ (ansible_inventory_sources | default([], true) | first | default('', true)) | string }}"
+  delegate_to: localhost
+  become: false
+  run_once: true
+
+- name: Require an absolute key cache directory
+  ansible.builtin.assert:
+    that: _evpn_cloud_infra_wg_key_dir is match('/')
+    fail_msg: evpn_wireguard_key_cache_dir must be a non-empty absolute path, or start with ~.
+  delegate_to: localhost
+  become: false
+  run_once: true
+
+# The relay play and the appliance play each resolve the directory from their own first host. Values that differ
+# between the relays and the appliances would give each play its own cache and key pair.
+- name: Require one key cache directory for the relays and the appliances
+  ansible.builtin.assert:
+    that: >-
+      ((groups['cloud_infra'] | default([])) + (groups['onprem'] | default([])))
+      | map('extract', hostvars) | map(attribute='evpn_wireguard_key_cache_dir', default='') | map('string')
+      | unique(case_sensitive=true) | length <= 1
+    fail_msg: >-
+      Set evpn_wireguard_key_cache_dir to one value for every cloud_infra and onprem host, such as in
+      group_vars/all or with -e: hosts that differ would keep their WireGuard keys in different caches.
+  delegate_to: localhost
+  become: false
+  run_once: true
 
 - name: Check for existing WireGuard keys
   ansible.builtin.stat:
-    path: "{{ playbook_dir }}/../.wg-keys/keys.yml"
+    path: "{{ _evpn_cloud_infra_wg_key_dir }}/keys.yml"
   register: _evpn_cloud_infra_wg_keys_file
   delegate_to: localhost
   become: false
   run_once: true
 
-- name: Generate WireGuard keys
+- name: Find or generate WireGuard keys
   when: not _evpn_cloud_infra_wg_keys_file.stat.exists
+  run_once: true
+  no_log: true
+  vars:
+    # Hostvars omit play and role vars. Use the current transport for appliances without a hostvars value.
+    _evpn_cloud_infra_wg_appliances: >-
+      {%- set appliances = [] -%}
+      {%- for host in groups['onprem'] | default([])
+          if (hostvars[host].evpn_transport_type | default(evpn_transport_type)) == 'wireguard' -%}
+      {%- set _ = appliances.append(host) -%}
+      {%- endfor -%}
+      {{ appliances }}
+    # As wg reads it: any case, a comment may touch the key, and the last PrivateKey line wins.
+    _evpn_cloud_infra_wg_key_re: '(?mi)^\s*PrivateKey\s*=\s*([^\s#]+)\s*(?:#.*)?$'
+    # The relays are the cloud_infra group: the relay is inferred from inventory membership.
+    _evpn_cloud_infra_wg_key_hosts: >-
+      {{ (groups['cloud_infra'] | default([]))
+         | unique(case_sensitive=true) | product(['server']) | list
+         + _evpn_cloud_infra_wg_appliances | product(['client']) | list }}
+  block:
+    # no_log hides which host failed and why, so check reachability first, where the log can name the host. It holds
+    # no key material.
+    - name: Check that each host holding a key is reachable
+      ansible.builtin.ping:
+      delegate_to: "{{ item.0 }}"
+      become: false
+      any_errors_fatal: true
+      no_log: false
+      loop: "{{ _evpn_cloud_infra_wg_key_hosts }}"
+      loop_control:
+        label: "{{ item.0 }}"
+
+    # Only a missing file means "no key yet". Any other read error, or an unreachable host, stops the play before a
+    # key is generated, so a live key is never replaced because it could not be read.
+    - name: Read the deployed WireGuard configs
+      ansible.builtin.slurp:
+        src: /etc/wireguard/wg0.conf
+      register: _evpn_cloud_infra_wg_deployed
+      delegate_to: "{{ item.0 }}"
+      become: true
+      any_errors_fatal: true
+      # ansible-core before 2.20 reports "file not found", later releases "File not found".
+      failed_when: >-
+        _evpn_cloud_infra_wg_deployed.failed | default(false)
+        and 'file not found' not in (_evpn_cloud_infra_wg_deployed.msg | default('') | lower)
+      loop: "{{ _evpn_cloud_infra_wg_key_hosts }}"
+
+    # Treating such a file as absent would replace a key that may still be in use. Only host names are printed.
+    - name: Require a private key in each deployed WireGuard config
+      ansible.builtin.assert:
+        that: _evpn_cloud_infra_wg_keyless | length == 0
+        fail_msg: >-
+          /etc/wireguard/wg0.conf has no private key on: {{ _evpn_cloud_infra_wg_keyless | join(', ') }}.
+          Restore the file, or remove it to have a new key generated.
+      vars:
+        _evpn_cloud_infra_wg_keyless: >-
+          {%- set out = [] -%}
+          {%- for r in _evpn_cloud_infra_wg_deployed.results if r.content is defined
+              and r.content | b64decode is not search(_evpn_cloud_infra_wg_key_re) -%}
+          {%- set _ = out.append(r.item.0) -%}
+          {%- endfor -%}
+          {{ out }}
+      no_log: false
+
+    - name: Start with no private keys found
+      ansible.builtin.set_fact:
+        _evpn_cloud_infra_wg_held: []
+
+    - name: Collect the private keys already in use
+      ansible.builtin.set_fact:
+        _evpn_cloud_infra_wg_held: >-
+          {{ _evpn_cloud_infra_wg_held + [{'host': item.item.0, 'type': item.item.1,
+             'key': item.content | b64decode | regex_findall(_evpn_cloud_infra_wg_key_re) | last}] }}
+      loop: "{{ _evpn_cloud_infra_wg_deployed.results }}"
+      when: item.content is defined and (item.content | b64decode | regex_findall(_evpn_cloud_infra_wg_key_re) | length) > 0
+
+    # Every host of one type shares one key. Hosts that disagree would leave the rest on a key the cache does not
+    # hold, so name them instead of picking one. The names hold no key material.
+    - name: Take the private keys already in use
+      ansible.builtin.set_fact:
+        _evpn_cloud_infra_wg_found: >-
+          {{ dict(_evpn_cloud_infra_wg_held | map(attribute='type') | zip(_evpn_cloud_infra_wg_held | map(attribute='key'))) }}
+        # "server: relay-a, relay-b" for each type whose hosts hold more than one key.
+        _evpn_cloud_infra_wg_disagree: >-
+          {%- set out = [] -%}
+          {%- for t in ['server', 'client'] -%}
+          {%- set h = _evpn_cloud_infra_wg_held | selectattr('type', 'equalto', t) | list -%}
+          {%- if h | map(attribute='key') | unique(case_sensitive=true) | list | length > 1 -%}
+          {%- set _ = out.append(t ~ ': ' ~ (h | map(attribute='host') | join(', '))) -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ out }}
+
+    - name: Require the hosts of each type to hold the same key
+      ansible.builtin.assert:
+        that: _evpn_cloud_infra_wg_disagree | length == 0
+        fail_msg: >-
+          These hosts hold different WireGuard private keys: {{ _evpn_cloud_infra_wg_disagree | join('; ') }}.
+          Restore {{ _evpn_cloud_infra_wg_key_dir }}/keys.yml, or rotate the keys as the evpn_cloud_infra README says.
+      no_log: false
+
+    # A deployed relay already trusts an appliance key, which only the appliance can supply.
+    - name: Require the appliance in the inventory for a deployed relay
+      ansible.builtin.assert:
+        that: >-
+          _evpn_cloud_infra_wg_appliances | length > 0
+          or _evpn_cloud_infra_wg_deployed.results | selectattr('content', 'defined') | list | length == 0
+        fail_msg: >-
+          The relay already has /etc/wireguard/wg0.conf, but the inventory has no WireGuard onprem host to
+          read the appliance's key from. Add the appliance to the inventory, or restore {{ _evpn_cloud_infra_wg_key_dir }}/keys.yml.
+      no_log: false
+
+    - name: Generate the missing private keys
+      ansible.builtin.command: wg genkey
+      register: _evpn_cloud_infra_wg_generated
+      changed_when: true
+      # Generating a key changes nothing on a host, and a check run needs the keys to render the configs.
+      check_mode: false
+      delegate_to: localhost
+      become: false
+      loop: "{{ ['server', 'client'] | difference((_evpn_cloud_infra_wg_found | default({})).keys() | list) }}"
+
+    - name: Set the private keys
+      ansible.builtin.set_fact:
+        _evpn_cloud_infra_wg_private: >-
+          {{ _evpn_cloud_infra_wg_found | default({})
+             | combine(dict(_evpn_cloud_infra_wg_generated.results | map(attribute='item')
+                            | zip(_evpn_cloud_infra_wg_generated.results | map(attribute='stdout')))) }}
+
+    - name: Derive the public keys
+      ansible.builtin.command: wg pubkey
+      args:
+        stdin: "{{ _evpn_cloud_infra_wg_private[item] }}"
+      register: _evpn_cloud_infra_wg_public
+      changed_when: false
+      check_mode: false
+      delegate_to: localhost
+      become: false
+      loop: [server, client]
+
+    # A check run writes no cache, so a fresh controller has no keys.yml to load: use the keys found or generated above.
+    - name: Use the keys in memory for a check run
+      ansible.builtin.set_fact:
+        wg_server_private: "{{ _evpn_cloud_infra_wg_private.server }}"  # noqa: var-naming[no-role-prefix]
+        wg_server_public: "{{ _evpn_cloud_infra_wg_public.results[0].stdout }}"  # noqa: var-naming[no-role-prefix]
+        wg_client_private: "{{ _evpn_cloud_infra_wg_private.client }}"  # noqa: var-naming[no-role-prefix]
+        wg_client_public: "{{ _evpn_cloud_infra_wg_public.results[1].stdout }}"  # noqa: var-naming[no-role-prefix]
+      when: ansible_check_mode
+
+# Protect existing caches and install the ignore rule before writing any private keys.
+- name: Keep the key cache directory private
+  ansible.builtin.file:
+    path: "{{ _evpn_cloud_infra_wg_key_dir }}"
+    state: directory
+    mode: "0700"
+  changed_when: false
+  delegate_to: localhost
+  become: false
+  run_once: true
+
+- name: Git-ignore the key cache directory
+  ansible.builtin.copy:
+    content: "*\n"
+    dest: "{{ _evpn_cloud_infra_wg_key_dir }}/.gitignore"
+    mode: "0600"
+  changed_when: false
+  delegate_to: localhost
+  become: false
+  run_once: true
+
+# Controller-side bookkeeping is not a managed-host change.
+- name: Save keys to file
+  ansible.builtin.copy:
+    content: |
+      wg_server_private: "{{ _evpn_cloud_infra_wg_private.server }}"
+      wg_server_public: "{{ _evpn_cloud_infra_wg_public.results[0].stdout }}"
+      wg_client_private: "{{ _evpn_cloud_infra_wg_private.client }}"
+      wg_client_public: "{{ _evpn_cloud_infra_wg_public.results[1].stdout }}"
+    dest: "{{ _evpn_cloud_infra_wg_key_dir }}/keys.yml"
+    mode: "0600"
+  changed_when: false
+  when: not ansible_check_mode and not _evpn_cloud_infra_wg_keys_file.stat.exists
   delegate_to: localhost
   become: false
   run_once: true
   no_log: true
-  block:
-    - name: Create .wg-keys directory
-      ansible.builtin.file:
-        path: "{{ playbook_dir }}/../.wg-keys"
-        state: directory
-        mode: "0700"
-      no_log: false
-
-    - name: Generate server private key
-      ansible.builtin.command: wg genkey
-      register: _evpn_cloud_infra_wg_server_priv
-      changed_when: true
-
-    - name: Derive server public key
-      ansible.builtin.command: wg pubkey
-      args:
-        stdin: "{{ _evpn_cloud_infra_wg_server_priv.stdout }}"
-      register: _evpn_cloud_infra_wg_server_pub
-      changed_when: false
-
-    - name: Generate client private key
-      ansible.builtin.command: wg genkey
-      register: _evpn_cloud_infra_wg_client_priv
-      changed_when: true
-
-    - name: Derive client public key
-      ansible.builtin.command: wg pubkey
-      args:
-        stdin: "{{ _evpn_cloud_infra_wg_client_priv.stdout }}"
-      register: _evpn_cloud_infra_wg_client_pub
-      changed_when: false
-
-    - name: Save keys to file
-      ansible.builtin.copy:
-        content: |
-          wg_server_private: "{{ _evpn_cloud_infra_wg_server_priv.stdout }}"
-          wg_server_public: "{{ _evpn_cloud_infra_wg_server_pub.stdout }}"
-          wg_client_private: "{{ _evpn_cloud_infra_wg_client_priv.stdout }}"
-          wg_client_public: "{{ _evpn_cloud_infra_wg_client_pub.stdout }}"
-        dest: "{{ playbook_dir }}/../.wg-keys/keys.yml"
-        mode: "0600"
 
 - name: Load WireGuard keys
   ansible.builtin.include_vars:
-    file: "{{ playbook_dir }}/../.wg-keys/keys.yml"
+    file: "{{ _evpn_cloud_infra_wg_key_dir }}/keys.yml"
+  # In a check run without a cache the keys were set in memory above.
+  when: not ansible_check_mode or _evpn_cloud_infra_wg_keys_file.stat.exists
   delegate_to: localhost
   run_once: true
   no_log: true

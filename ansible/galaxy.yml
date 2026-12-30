@@ -35,6 +35,8 @@ build_ignore:
   - inventory
   - ansible.cfg
   - .wg-keys
+  - "*/.wg-keys"  # the cache beside an inventory kept under playbooks/ or roles/
+  - "*/keys.yml"  # a cache in a directory of another name
   - "*.retry"
   - .github
   - .ansible-lint

@@ -1,0 +1,35 @@
+---
+- name: Read the WireGuard configuration checksum
+  ansible.builtin.stat:
+    path: /etc/wireguard/wg0.conf
+    checksum_algorithm: sha256
+  register: _wg_config_stat
+
+- name: Read the WireGuard configuration
+  ansible.builtin.slurp:
+    src: /etc/wireguard/wg0.conf
+  register: _wg_config
+  no_log: true
+
+- name: Read the WireGuard service invocation and activation time
+  ansible.builtin.command: systemctl show -p ActiveState -p InvocationID -p ActiveEnterTimestamp wg-quick@wg0
+  register: _wg_service
+  changed_when: false
+
+- name: Require an active WireGuard service with an invocation and activation time
+  ansible.builtin.assert:
+    that:
+      - "'ActiveState=active' in _wg_service.stdout_lines"
+      - _wg_service.stdout is search('(?m)^InvocationID=[0-9a-f]{32}$')
+      - _wg_service.stdout is search('(?m)^ActiveEnterTimestamp=.+$')
+
+- name: Record WireGuard configuration and service state
+  vars:
+    _wg_text: "{{ _wg_config.content | b64decode }}"
+  ansible.builtin.set_fact:
+    _wg_state:
+      checksum: "{{ _wg_config_stat.stat.checksum }}"
+      private: "{{ _wg_text | regex_findall('(?m)^PrivateKey = (\\S+)$') | first }}"
+      peer_public: "{{ _wg_text | regex_findall('(?m)^PublicKey = (\\S+)$') | first }}"
+      service: "{{ _wg_service.stdout_lines | sort }}"
+  no_log: true

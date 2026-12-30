@@ -73,3 +73,13 @@ against `cloud_infra` and the appliance checks against `onprem`.
 - WireGuard key generation/loading (`tasks/wireguard_keys.yml`) only runs
   for `evpn_transport_type: wireguard`; every task touching key material sets
   `no_log: true`.
+  The controller cache is `keys.yml` in `evpn_wireguard_key_cache_dir`; `meta/argument_specs.yml` gives its
+  default and the old location. The role keeps the directory at mode 0700 with a `.gitignore` of `*`. Without the cache, as in an
+  execution environment, it reuses the private keys in `/etc/wireguard/wg0.conf`
+  on the `cloud_infra` hosts (server) and
+  the `onprem` hosts (client), and generates only a missing one. Every
+  one of those hosts must then be reachable, and a deployed relay needs its
+  appliance in the inventory. Hosts of one type that hold different keys stop the play, which names them.
+  A key generated in a run limited with `--limit` reaches hosts outside the limit only when they are deployed.
+  Only `onprem` hosts whose `evpn_transport_type` is `wireguard` count. To rotate the keys,
+  remove the cached `keys.yml` and `/etc/wireguard/wg0.conf` on those hosts, then rerun.

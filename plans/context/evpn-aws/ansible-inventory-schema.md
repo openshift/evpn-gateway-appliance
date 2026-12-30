@@ -47,6 +47,7 @@ h      evpn_trunk_interface                                 trunk_interface
 h      evpn_wireguard_endpoint_ip                           ansible_host
 h      evpn_wireguard_tunnel_ip                             [tunnel.onprem_ip, tunnel.cloud_ip]
 a      evpn_wireguard_port                                  tunnel.port
+a      evpn_wireguard_key_cache_dir
 
 a                                                           infra_relay_host
 a                                                           ocp_pod_network_cidr
