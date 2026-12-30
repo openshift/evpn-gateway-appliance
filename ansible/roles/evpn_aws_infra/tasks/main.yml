@@ -24,6 +24,10 @@
   ansible.builtin.include_tasks: vpn_preflight.yml
   when: evpn_transport_type == 'aws_vpn'
 
+- name: Validate the customer's Direct Connect resources
+  ansible.builtin.include_tasks: dx_preflight.yml
+  when: evpn_transport_type == 'direct-connect'
+
 # ── Look up AMI ─────────────────────────────────────────────────────
 - name: Look up CentOS Stream 10 AMI
   vars:
@@ -451,11 +455,27 @@
     --query "TransitGatewayRouteTables[0].TransitGatewayRouteTableId" --output text
   register: _evpn_aws_infra_tgw_rt
   changed_when: false
-  when: evpn_transport_type != 'aws_vpn'
+  when: evpn_transport_type == 'wireguard'
 
 - name: Provision AWS Site-to-Site VPN
   ansible.builtin.include_tasks: vpn.yml
   when: evpn_transport_type == 'aws_vpn'
+
+- name: Associate the customer's Direct Connect gateway
+  ansible.builtin.include_tasks: dx_association.yml
+  when: evpn_transport_type == 'direct-connect'
+
+- name: Route the on-premises VTEPs through the TGW
+  ansible.builtin.command: >
+    aws ec2 create-route --region {{ _evpn_aws_infra_region }}
+    --route-table-id {{ _evpn_aws_infra_infra_rt.stdout | trim }}
+    --destination-cidr-block {{ item }}
+    --transit-gateway-id {{ _evpn_aws_infra_tgw.stdout | trim }}
+  register: _evpn_aws_infra_r
+  failed_when: _evpn_aws_infra_r.rc != 0 and 'already exists' not in _evpn_aws_infra_r.stderr
+  changed_when: _evpn_aws_infra_r.rc == 0
+  when: evpn_transport_type != 'wireguard'
+  loop: "{{ _evpn_aws_infra_onprem_prefixes }}"
 
 - name: Add TGW static routes for on-prem VTEPs
   ansible.builtin.command: >
@@ -466,7 +486,7 @@
   register: _evpn_aws_infra_r
   failed_when: _evpn_aws_infra_r.rc != 0 and 'already exists' not in _evpn_aws_infra_r.stderr
   changed_when: _evpn_aws_infra_r.rc == 0
-  when: evpn_transport_type != 'aws_vpn'
+  when: evpn_transport_type == 'wireguard'
   loop: "{{ _evpn_aws_infra_onprem_prefixes }}"
 
 - name: Add on-prem VTEP routes to Infra RT via ENI
@@ -479,5 +499,5 @@
       --destination-cidr-block {{ item }} \
       --network-interface-id $ENI 2>/dev/null || true
   changed_when: false
-  when: evpn_transport_type != 'aws_vpn'
+  when: evpn_transport_type == 'wireguard'
   loop: "{{ _evpn_aws_infra_onprem_prefixes }}"

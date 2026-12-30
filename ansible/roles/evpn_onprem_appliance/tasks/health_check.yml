@@ -38,6 +38,7 @@
   failed_when: "'latest handshake' not in _evpn_onprem_appliance_health_wg_show.stdout"
   when: evpn_transport_type == 'wireguard'
 
+# Only the WireGuard relay peer is in the IPv4 unicast summary.
 - name: "HEALTH [onprem]: BGP session to infra is Established"
   ansible.builtin.shell: >
     set -o pipefail;
@@ -49,11 +50,34 @@
   loop: "{{ _evpn_onprem_appliance_relays }}"
   loop_control:
     label: "{{ item.evpn_bgp_ip_resolved }}"
-  when: evpn_transport_type != 'aws_vpn'
+  when: evpn_transport_type == 'wireguard'
 
 - name: Check on-prem IPsec health
   ansible.builtin.include_tasks: health_check_ipsec.yml
   when: evpn_transport_type == 'aws_vpn'
+
+- name: Check on-prem Direct Connect health
+  ansible.builtin.include_tasks: health_check_dx.yml
+  when: evpn_transport_type == 'direct-connect'
+
+- name: "HEALTH [onprem]: Read the EVPN BGP summary"
+  ansible.builtin.command: podman exec frr vtysh -c "show bgp l2vpn evpn summary json"
+  register: _evpn_onprem_appliance_health_evpn_summary
+  changed_when: false
+  check_mode: false
+
+- name: "HEALTH [onprem]: Every EVPN relay peer is Established"
+  vars:
+    _peer_state: >-
+      {{ (_evpn_onprem_appliance_health_evpn_summary.stdout | from_json).get('peers', {})
+         .get(item.evpn_bgp_ip_resolved, {}).get('state', 'missing') }}
+  ansible.builtin.assert:
+    that: _peer_state == 'Established'
+    fail_msg: "EVPN relay peer {{ item.evpn_bgp_ip_resolved }} is {{ _peer_state }} (expected Established)."
+    quiet: true
+  loop: "{{ _evpn_onprem_appliance_relays }}"
+  loop_control:
+    label: "{{ item.evpn_bgp_ip_resolved }}"
 
 - name: "HEALTH [onprem]: remote VTEP present per VNI"
   ansible.builtin.shell: >
@@ -71,4 +95,3 @@
 
 - name: Record the loss and RTT baseline to the workload VTEP
   ansible.builtin.include_tasks: health_check_baseline.yml
-  when: evpn_transport_type in ['wireguard', 'aws_vpn']

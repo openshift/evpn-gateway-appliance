@@ -1,0 +1,9 @@
+---
+- name: Discover workload peers from the fake cluster
+  hosts: first
+  gather_facts: false
+  tasks:
+    - name: Run relay discovery
+      ansible.builtin.include_role:
+        name: evpn_cloud_infra
+        tasks_from: discover_peers

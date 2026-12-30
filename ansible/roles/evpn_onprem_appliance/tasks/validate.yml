@@ -219,6 +219,24 @@
     that: "evpn_wireguard_port | int >= 1 and evpn_wireguard_port | int <= 65535"
     fail_msg: "evpn_wireguard_port must be a UDP port between 1 and 65535 (got {{ evpn_wireguard_port }})."
 
+- name: Require the Direct Connect next hop
+  when: evpn_transport_type == 'direct-connect'
+  ansible.builtin.assert:
+    that: evpn_direct_connect_next_hop is defined
+    fail_msg: Direct Connect requires evpn_direct_connect_next_hop.
+
+# The preflight checks evpn_direct_connect_next_hop against the networks and the uplink; this keeps a direct role call from
+# changing networking before its route lookup fails.
+- name: Require a plain IPv4 Direct Connect next hop
+  when: evpn_transport_type == 'direct-connect'
+  ansible.builtin.assert:
+    that:
+      - evpn_direct_connect_next_hop | ansible.utils.ipv4('address') is truthy
+      - (evpn_direct_connect_next_hop | ansible.utils.ipv4('address')) == evpn_direct_connect_next_hop
+    fail_msg: >-
+      evpn_direct_connect_next_hop must be a plain IPv4 address (got {{ evpn_direct_connect_next_hop | to_json }}): it is the customer
+      router on the appliance's uplink.
+
 - name: Limit on-prem inventory to one appliance pair
   ansible.builtin.assert:
     that: groups.get('onprem', []) | length <= 2
@@ -246,30 +264,31 @@
       Multihoming requires two appliances with distinct VTEP addresses and ASNs, a routed transport,
       at least one stretch, and a physical access port.
 
+- name: Validate routed transport addresses against the VPCs
+  when: evpn_transport_type in ['aws_vpn', 'direct-connect']
+  ansible.builtin.assert:
+    that:
+      - evpn_bgp_ip | ansible.utils.ipv4('address') == evpn_bgp_ip
+      - item.evpn_bgp_ip | ansible.utils.ipv4('address') == item.evpn_bgp_ip
+      # Traffic to an address outside the VPC prefixes would bypass the configured routes.
+      - >-
+        item.evpn_bgp_ip | ansible.utils.ipv4(evpn_aws_infra_vpc_cidr | default('10.100.0.0/16')) == item.evpn_bgp_ip
+      - >-
+        groups.get('cloud_workload', []) | map('extract', hostvars) | selectattr('evpn_bgp_ip', 'defined')
+        | map(attribute='evpn_bgp_ip') | reject('ansible.utils.in_network', evpn_aws_workload_vpc_cidr | default('10.200.0.0/16'))
+        | list | length == 0
+    fail_msg: >-
+      Set evpn_bgp_ip to the appliance's VTEP IPv4 address,
+      the relay's private IPv4 address inside evpn_aws_infra_vpc_cidr and each cloud_workload
+      host's inside evpn_aws_workload_vpc_cidr.
+  loop: "{{ _evpn_onprem_appliance_relays }}"
+  loop_control:
+    label: "{{ item.evpn_bgp_ip }}"
+
 - name: Validate IPsec inventory
   when: evpn_transport_type == 'aws_vpn'
   block:
     # Non-secret checks run without no_log so configuration errors stay visible.
-    - name: Validate the IPsec VTEP and relay addresses
-      ansible.builtin.assert:
-        that:
-          - evpn_bgp_ip | ansible.utils.ipv4('address') == evpn_bgp_ip
-          - item.evpn_bgp_ip | ansible.utils.ipv4('address') == item.evpn_bgp_ip
-          # Traffic to an address outside the VPC prefixes would bypass the tunnels.
-          - >-
-            item.evpn_bgp_ip | ansible.utils.ipv4(evpn_aws_infra_vpc_cidr | default('10.100.0.0/16')) == item.evpn_bgp_ip
-          - >-
-            groups.get('cloud_workload', []) | map('extract', hostvars) | selectattr('evpn_bgp_ip', 'defined')
-            | map(attribute='evpn_bgp_ip') | reject('ansible.utils.in_network', evpn_aws_workload_vpc_cidr | default('10.200.0.0/16'))
-            | list | length == 0
-        fail_msg: >-
-          Set evpn_bgp_ip to the appliance's VTEP IPv4 address,
-          the relay's private IPv4 address inside evpn_aws_infra_vpc_cidr and each cloud_workload
-          host's inside evpn_aws_workload_vpc_cidr.
-      loop: "{{ _evpn_onprem_appliance_relays }}"
-      loop_control:
-        label: "{{ item.evpn_bgp_ip }}"
-
     - name: Validate the IPsec customer gateway and tunnel count
       ansible.builtin.assert:
         that:

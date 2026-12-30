@@ -22,6 +22,15 @@
       with selector {{ evpn_bgp_workload_label | default('app=frr-k8s') }};
       record the workload peers in the cloud_workload inventory group instead.
 
+- name: Require discovered workload addresses inside the routed workload VPC
+  when: evpn_transport_type in ['aws_vpn', 'direct-connect']
+  ansible.builtin.assert:
+    that: >-
+      _evpn_cloud_infra_frr_pods.resources | map(attribute='status.hostIP')
+      | reject('ansible.utils.in_network', evpn_aws_workload_vpc_cidr | default('10.200.0.0/16'))
+      | list | length == 0
+    fail_msg: Each discovered frr-k8s node address must be inside evpn_aws_workload_vpc_cidr.
+
 - name: Populate cloud_workload from frr-k8s nodes
   ansible.builtin.add_host:
     name: "{{ item.spec.nodeName }}"

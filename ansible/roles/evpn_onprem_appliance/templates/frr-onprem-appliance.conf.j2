@@ -57,8 +57,8 @@ router bgp {{ evpn_bgp_asn }}
 {% if _evpn_onprem_appliance_multihoming or _evpn_onprem_appliance_relays | length == 2 %}
  neighbor {{ relay.evpn_bgp_ip_resolved }} bfd
 {% endif %}
-{% if evpn_transport_type in ['aws_vpn', 'direct-connect'] %}
- neighbor {{ relay.evpn_bgp_ip_resolved }} ebgp-multihop 4
+{% if evpn_transport_type != 'wireguard' %}
+ neighbor {{ relay.evpn_bgp_ip_resolved }} ebgp-multihop {{ 255 if evpn_transport_type == 'direct-connect' else 4 }}
  neighbor {{ relay.evpn_bgp_ip_resolved }} update-source {{ evpn_bgp_ip }}
 {% endif %}
 {% endfor %}
@@ -72,7 +72,7 @@ router bgp {{ evpn_bgp_asn }}
   neighbor {{ t.aws_inside_ip }} prefix-list EGA-AWS-IN in
   neighbor {{ t.aws_inside_ip }} soft-reconfiguration inbound
 {% endfor %}
-{% else %}
+{% elif evpn_transport_type == 'wireguard' %}
 {% for relay in _evpn_onprem_appliance_relays %}
   neighbor {{ relay.evpn_bgp_ip_resolved }} activate
   neighbor {{ relay.evpn_bgp_ip_resolved }} soft-reconfiguration inbound
@@ -102,5 +102,11 @@ router bgp {{ evpn_bgp_asn }}
 exit
 !
 ip route {{ evpn_bgp_ip }}/32 blackhole
+{% if evpn_transport_type == 'direct-connect' %}
+! FRR owns the routes to the VPCs; see the role README (AWS Direct Connect).
+{% set uplink = _evpn_onprem_appliance_uplinks | first %}
+ip route {{ evpn_aws_infra_vpc_cidr | default('10.100.0.0/16') }} {{ evpn_direct_connect_next_hop }} {{ uplink }} onlink
+ip route {{ evpn_aws_workload_vpc_cidr | default('10.200.0.0/16') }} {{ evpn_direct_connect_next_hop }} {{ uplink }} onlink
+{% endif %}
 !
 end

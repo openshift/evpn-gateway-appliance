@@ -1,6 +1,6 @@
 ---
 # Data-plane checks that ip-netns into the simulated VMs this role creates. Moved
-# out of the product evpn_health_check role (they only make sense in the emulated
+# out of the product appliance health checks (they only make sense in the emulated
 # fabric; prod has no such namespaces). Run after network.evpn_gateway.deploy.
 
 # The pair's gateway address is anycast: replies to a probe from an appliance can land on its peer.

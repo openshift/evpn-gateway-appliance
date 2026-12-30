@@ -22,7 +22,8 @@ FULL = "20 packets transmitted, 20 received, 0% packet loss, time 3805ms"
 FAKE_K8S_INFO = """#!/usr/bin/python
 import json, os
 from ansible.module_utils.basic import AnsibleModule
-m = AnsibleModule(argument_spec=dict(api_version=dict(), kind=dict(), name=dict()), supports_check_mode=True)
+m = AnsibleModule(argument_spec=dict(api_version=dict(), kind=dict(), name=dict(), namespace=dict(),
+                                         label_selectors=dict(type="list"), field_selectors=dict(type="list")), supports_check_mode=True)
 if not os.environ.get("FAKE_K8S"):
     m.fail_json(msg="fake k8s_info: no cluster")
 m.exit_json(changed=False, resources=json.loads(os.environ["FAKE_K8S"]).get(m.params["kind"], []))
@@ -43,6 +44,10 @@ def vars_(**kw):
 # (name, playbook, extra vars, expected: None for success, "ok:<text>" for success printing text, "stats:<a>|<b>" for
 # success whose final custom statistics hold each text, else a failure message)
 CASES = [
+    ("DX discovered workload inside VPC", "discover.yml", vars_(evpn_transport_type="direct-connect"), None,
+     json.dumps({"Pod": [{"spec": {"nodeName": "worker"}, "status": {"hostIP": "10.200.1.10"}}]})),
+    ("DX discovered workload outside VPC", "discover.yml", vars_(evpn_transport_type="direct-connect"), "evpn_aws_workload_vpc_cidr",
+     json.dumps({"Pod": [{"spec": {"nodeName": "worker"}, "status": {"hostIP": "198.51.100.13"}}]})),
     ("ipsec without the acknowledgment", "play.yml", vars_(ttype="aws_vpn"), "crosses the internet"),
     # -e key=value passes strings.
     ("acknowledgment false (string)", "play.yml", "ttype=wireguard evpn_preflight_accept_internet_mode_limits=false", "crosses the internet"),
@@ -57,7 +62,6 @@ CASES = [
     # 0, the role default, means the operator did not declare it.
     ("undeclared MTU (0)", "play.yml", vars_(ttype="wireguard", evpn_preflight_workload_mtu=0, **ACK), "Set evpn_preflight_workload_mtu"),
     ("second host over the budget", "play.yml", vars_(ttype="aws_vpn", second_workload_mtu=1389, **ACK), "budget of"),
-    ("direct-connect defers transport checks", "play.yml", vars_(ttype="direct-connect", evpn_preflight_workload_mtu=0), None),
     # Provisioning runs the preflight on localhost, which may not see per-appliance addresses.
     ("provisioning on localhost", "play.yml", vars_(evpn_transport_type="wireguard", **ACK), None),
     # Unset, the MTU comes from the stretches' CUDNs, else the cluster's clusterNetworkMTU.
@@ -154,6 +158,50 @@ def main():
         results.append(("IPsec multihoming lab passes read-only preflight",
                         rc != 0 or "Gathering Facts" in out or bool(re.search(r"changed=[1-9]", out)),
                         "success, no facts, changed=0", rc, out))
+        for group in ("infra", "workload"):
+            cidr = "evpn_aws_%s_vpc_cidr" % group
+            rc, out = play(tmp, os.path.join(ANSIBLE, "playbooks", "validate_inventory.yml"), vars_(**{cidr: "192.0.2.0/24"}),
+                           inventory=os.path.join(HERE, "../e2e/inventory/dx/hosts.yml"))
+            results.append(("DX cloud_%s outside VPC" % group, bad(rc, out, cidr), cidr, rc, out))
+        # A relay-only run must validate both members from inventory, before any target or AWS access.
+        for name, extra, want in (
+                ("DX pair in emulation", {}, None),
+                ("DX pair with AWS telemetry", {"evpn_direct_connect_health_check": True}, "DX multihoming with AWS telemetry is not yet qualified"),
+                ("DX pair with AWS telemetry on one appliance", {"second_telemetry": True}, "DX multihoming with AWS telemetry is not yet qualified"),
+                ("DX pair with AWS telemetry on the first appliance", {"first_telemetry": True}, "DX multihoming with AWS telemetry is not yet qualified"),
+                ("DX pair with y telemetry", {"first_telemetry": "y"}, "DX multihoming with AWS telemetry is not yet qualified"),
+                ("DX pair with t telemetry", {"second_telemetry": "t"}, "DX multihoming with AWS telemetry is not yet qualified"),
+                ("DX pair with disabled telemetry strings", {"first_telemetry": "n", "second_telemetry": "f"}, None),
+                ("DX pair VTEP inside VPC CIDR", {"second_vtep": "10.100.0.5"}, "Every DX appliance"),
+                ("DX pair duplicates VTEP", {"second_vtep": "10.44.44.1"}, "distinct addresses and ASNs"),
+                ("DX pair missing next hop", {"second_next_hop": ""}, "Every DX appliance"),
+                ("DX pair next hop equals VTEP", {"second_next_hop": "10.44.44.1"}, "Every DX appliance")):
+            rc, out = play(tmp, os.path.join(ANSIBLE, "playbooks", "preflight.yml"), vars_(**extra),
+                           "--limit", "relay", inventory=os.path.join(HERE, "dx-pair.yml"))
+            results.append((name, bad(rc, out, want), want, rc, out))
+        # Unset on the appliances, the switch takes the appliance role's direct-connect default (true), even when the relay sets it false.
+        with open(os.path.join(HERE, "dx-pair.yml")) as f:
+            unset = "".join(line for line in f if "evpn_direct_connect_health_check" not in line)
+        with open(os.path.join(tmp, "dx-pair-unset.yml"), "w") as f:
+            f.write(unset.replace("          evpn_bgp_asn: 65100\n", "          evpn_bgp_asn: 65100\n          evpn_direct_connect_health_check: false\n"))
+        rc, out = play(tmp, os.path.join(ANSIBLE, "playbooks", "preflight.yml"), "{}", "--limit", "relay",
+                       inventory=os.path.join(tmp, "dx-pair-unset.yml"))
+        want = "DX multihoming with AWS telemetry is not yet qualified"
+        results.append(("DX pair with the switch unset on the appliances", bad(rc, out, want), want, rc, out))
+        os.symlink(os.path.abspath(__file__), os.path.join(tmp, "ip"))
+        os.symlink(os.path.abspath(__file__), os.path.join(tmp, "cat"))
+        for name, extra, want in (
+                ("DX uplink probes the connected next hop before VTEP creation", {}, None),
+                ("DX uplink remains stable after FRR installs relay routes", {"uplink_route": [{"dev": "eth2", "prefsrc": "10.99.0.2"}]}, None),
+                ("DX uplink rejects local next hop", {"uplink_route": [{"type": "local", "dev": "eth2"}]}, "Direct Connect needs evpn_direct_connect_next_hop")):
+            rc, out = play(tmp, "uplink.yml", vars_(**extra), inventory=os.path.join(HERE, "dx-pair.yml"))
+            results.append((name, bad(rc, out, want), want, rc, out))
+        rc, out = play(tmp, "uplink.yml", vars_(evpn_transport_type="wireguard", evpn_wireguard_port=51820),
+                       inventory=os.path.join(HERE, "dx-pair.yml"))
+        results.append(("WireGuard keeps its source-bound peer lookup", bad(rc, out, None), None, rc, out))
+        rc, out = play(tmp, "render-multihoming.yml", vars_(ansible_connection="local"),
+                       inventory=os.path.join(HERE, "../e2e/inventory/multihoming/hosts.yml"))
+        results.append(("render the converted multihoming lab", bad(rc, out, None), None, rc, out))
         # After input validation, one host's preflight failure stops deployment for every host.
         rc, out = play(tmp, os.path.join(ANSIBLE, "playbooks", "deploy.yml"),
                        vars_(evpn_preflight_workload_mtu="{{ 1389 if inventory_hostname == 'appliance-peer' else 1300 }}", **ACK),
@@ -221,6 +269,28 @@ def main():
     return 1 if failed else 0
 
 
+def fake_ip(argv):
+    """DX probes the connected next hop, without binding the uncreated dummy VTEP."""
+    if argv[:5] == ["-N", "-j", "route", "show", "root"]:
+        print("[]")
+        return 0
+    expected = ["-j", "route", "get", os.environ["FAKE_UPLINK_TARGET"]]
+    if os.environ.get("FAKE_UPLINK_SOURCE"):
+        expected += ["from", os.environ["FAKE_UPLINK_SOURCE"]]
+    if argv != expected:
+        sys.exit("fake ip: unexpected probe: %s" % " ".join(argv))
+    print(os.environ["FAKE_UPLINK_ROUTE"])
+    return 0
+
+
+def fake_cat(argv):
+    """Return the test uplink MTU for the read-only DX preflight."""
+    if len(argv) == 1 and argv[0].startswith("/sys/class/net/") and argv[0].endswith("/mtu"):
+        print(8500)
+        return 0
+    os.execv("/bin/cat", ["cat", *argv])
+
+
 def fake_aws(argv):
     """An AWS CLI that must not be reached: it records the call and fails."""
     with open(os.path.join(os.path.dirname(sys.argv[0]), "aws.calls"), "a") as f:
@@ -230,4 +300,5 @@ def fake_aws(argv):
 
 if __name__ == "__main__":
     NAME = os.path.basename(sys.argv[0])
-    sys.exit(fake_ping(sys.argv[1:]) if NAME == "ping" else fake_aws(sys.argv[1:]) if NAME == "aws" else main())
+    sys.exit(fake_ping(sys.argv[1:]) if NAME == "ping" else fake_aws(sys.argv[1:]) if NAME == "aws"
+             else fake_ip(sys.argv[1:]) if NAME == "ip" else fake_cat(sys.argv[1:]) if NAME == "cat" else main())

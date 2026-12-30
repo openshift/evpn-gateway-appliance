@@ -83,6 +83,7 @@ argument_specs:
     short_description: Check the running relay without deploying or changing its configuration.
     description:
       - Checks FRR, BGP sessions, received EVPN prefixes, WireGuard when selected, and the absence of VXLAN interfaces.
+      - For Direct Connect, checks the 1550-byte return path to every appliance VTEP.
       - Uses the cloud_workload inventory peers, or discovers frr-k8s peers on the controller when that group is empty.
       - Requires the same complete role inputs as main, even where the checks consume only a subset.
     options:

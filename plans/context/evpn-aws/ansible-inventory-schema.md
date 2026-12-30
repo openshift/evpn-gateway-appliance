@@ -32,6 +32,9 @@ h      evpn_bgp_max_prefix                                  bgp.max_prefix
 a      evpn_bgp_workload_asn                                bgp.workload_asn
 a      evpn_bgp_workload_label                              frr_kubernetes_label
 a      evpn_bgp_workload_namespace                          frr_kubernetes_namespace
+a      evpn_direct_connect_gateway_id
+a      evpn_direct_connect_health_check
+h      evpn_direct_connect_next_hop
 a      evpn_health_check_workload
 h      evpn_monitoring_frr_exporter                         monitoring.frr_exporter
 h      evpn_monitoring_node_exporter                        monitoring.node_exporter
@@ -59,7 +62,7 @@ h                                                           tunnel.network_cidr
 - Use `evpn_` to avoid collisions, name fields by purpose, and consolidate role-specific names into host-scoped variables such as `evpn_bgp_asn`.
 - Ansible replaces dictionaries/lists by default. Flatten mixed-scope dictionaries; retain same-scope stretch and tunnel records, with each host supplying its complete tunnel list.
 - `ansible_host` is management only. `evpn_bgp_ip` is the EVPN BGP address and default router ID, also used as the VXLAN endpoint on VTEPs, preserving the prototype's shared address. Independent BGP/VTEP addresses remain unsupported.
-- Transport types `aws_vpn` (prototype `ipsec`) and `wireguard` use prefixes `evpn_aws_vpn_` and `evpn_wireguard_`; `direct-connect` is unchanged. Shared settings use `evpn_transport_`; MTU-mode implementation remains pending.
+- Transport types `aws_vpn` (prototype `ipsec`), `wireguard` and `direct-connect` use prefixes `evpn_aws_vpn_`, `evpn_wireguard_` and `evpn_direct_connect_`. Shared settings use `evpn_transport_`; MTU-mode implementation remains pending.
 - WireGuard's `evpn_wireguard_endpoint_ip` is the host's outer endpoint, replacing the relay's `ansible_host` use. `evpn_wireguard_tunnel_ip` includes the interface prefix; both are host-scoped scalars, while `evpn_wireguard_port` is shared. Exception for now: the relay's appliance-facing BGP peering keeps the address from `evpn_wireguard_tunnel_ip`, not `evpn_bgp_ip`. On appliances, validate that `evpn_bgp_ip` equals the address portion of `evpn_wireguard_tunnel_ip`, preserving the current shared address on `wg0`.
 - AWS VPN: keep the TGW ASN in `evpn_aws_vpn_bgp_asn` under `onprem`, outside host tunnel lists; reuse `evpn_bgp_asn` for the customer gateway ASN. Provisioning and configuration share `evpn_aws_vpn_customer_gateway_ip` and `evpn_aws_vpn_tunnels[].inside_cidr`. Match AWS-fetched endpoints/keys by CIDR, not position; explicit handoffs remain supported. Keep keys in memory or Ansible Vault, never logs or cached facts.
 - Remove `infra_relay_host`: infer the relay or relay pair from inventory membership.

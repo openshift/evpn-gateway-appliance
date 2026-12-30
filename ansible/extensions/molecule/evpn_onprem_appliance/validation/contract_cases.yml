@@ -21,6 +21,10 @@ _contract_cases:
     expect: "has no attribute 'evpn_bgp_ip'"
     peer: true
     undefined: true
+  - description: missing Direct Connect next hop
+    omit: [evpn_direct_connect_next_hop]
+    expect: 'requires evpn_direct_connect_next_hop'
+    action: ansible.builtin.assert
   - description: missing WireGuard port
     vars:
       evpn_transport_type: wireguard

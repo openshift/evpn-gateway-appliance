@@ -4,15 +4,16 @@
 #   wireguard      — dev/test, terminates on infra EC2
 #   aws_vpn        — Site-to-Site VPN, TGW cloud-side, Libreswan on-prem
 #                    requires on-prem public IP for Customer Gateway
-#   direct-connect — not yet supported: production, DX partner + jumbo MTU
+#   direct-connect — customer DX gateway + transit VIFs, jumbo MTU (safe only)
 #
 # MTU modes:
 #   safe           — underlay MTU ≥ 1550, no clamping (default)
 #   unsafe         — underlay MTU < 1550; MSS clamping and DF handling are
 #                    not yet implemented, UDP > MTU is dropped, live migration will not work
-evpn_transport_type: wireguard          # or 'aws_vpn'
+evpn_transport_type: wireguard          # or 'aws_vpn' or 'direct-connect'
 evpn_transport_mtu_mode: unsafe         # safe requires underlay MTU ≥ 1550
 evpn_wireguard_port: 51820              # WG only
+# evpn_direct_connect_next_hop: 10.99.0.1  # DX only (host-scoped): customer router on the appliance uplink; FRR routes the VPCs to it
 
 # ── Cloud network CIDRs (shared by evpn_aws_infra provisioning and the onprem WireGuard client's AllowedIPs) ──
 # All optional — templates fall back to these same values if left unset; set here once to keep both roles in sync if you change them.
@@ -23,6 +24,13 @@ evpn_aws_workload_vpc_cidr: 10.200.0.0/16
 # Appliance and relay ASN defaults are in their group_vars files.
 evpn_bgp_workload_asn: 65200
 # evpn_bgp_max_prefix is host-scoped; defaults to 1000 if omitted (source-audit.md §1).
+
+# Direct Connect: the customer's DX gateway; health checks also read it, its VIFs and the TGW's routes from AWS
+# (evpn_direct_connect_health_check, default true for direct-connect).
+# evpn_direct_connect_gateway_id: <dx-gateway-id>
+# Health checks read these here too; set them here, not with -e at provisioning, if not the role defaults:
+# evpn_aws_region: eu-west-1
+# evpn_aws_project_name: evpn-poc
 
 # ── Transport preflight (playbooks/preflight.yml, run first by deploy.yml) ──
 # WireGuard and IPsec cross the internet; provisioning and deploy fail until you accept their limits

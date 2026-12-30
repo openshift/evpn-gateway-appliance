@@ -115,8 +115,8 @@ ANSIBLE := ansible
 ANSIBLE_SMOKE_DIR := /tmp/ega-collections
 
 .PHONY: check-ansible
-# Sanity needs the virtualenvs primed in the CI image, so host runs (USE_IMAGE=0) skip it.
-check-ansible: check-ansible-lint check-ansible-syntax check-ansible-build check-ansible-install check-ansible-ipsec check-ansible-preflight $(if $(EGA_IN_CI_IMAGE),check-ansible-sanity)
+# Sanity and the Direct Connect test need the CI image's tools, so host runs (USE_IMAGE=0) skip them.
+check-ansible: check-ansible-lint check-ansible-syntax check-ansible-build check-ansible-install check-ansible-ipsec check-ansible-preflight $(if $(EGA_IN_CI_IMAGE),check-ansible-direct-connect check-ansible-sanity)
 
 # Render the real IPsec multihoming inventory without contacting targets.
 .PHONY: check-ansible-ipsec
@@ -128,6 +128,10 @@ check-ansible-ipsec:
 check-ansible-preflight:
 	test/preflight/run.py
 
+# The Direct Connect tasks, preflight, deploy checks and rendered configs against a fake AWS CLI and route reads.
+.PHONY: check-ansible-direct-connect
+check-ansible-direct-connect:
+	ANSIBLE_HOME="$$(mktemp -d)" python3 test/direct-connect/run.py
 
 .PHONY: check-ansible-lint
 check-ansible-lint:

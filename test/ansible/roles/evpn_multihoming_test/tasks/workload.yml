@@ -29,7 +29,7 @@
   ansible.builtin.command:
     argv: [ip, -j, route, get, "{{ hostvars[groups['cloud_infra'] | first].evpn_bgp_ip }}"]
   delegate_to: appliance-a
-  register: appliance_uplink_route
+  register: _evpn_multihoming_test_appliance_uplink_route
   changed_when: false
 
 - name: Verify multihoming failover with only the access link down
@@ -40,7 +40,7 @@
 - name: Exercise outage of the appliance forwarding and routing paths
   ansible.builtin.include_tasks: multihoming_link_failure.yml
   vars:
-    uplink_link: "{{ (appliance_uplink_route.stdout | from_json | first).dev }}"
+    uplink_link: "{{ (_evpn_multihoming_test_appliance_uplink_route.stdout | from_json | first).dev }}"
     appliance_outage: true
 
 - name: Record the FRR service instance before crashing the container

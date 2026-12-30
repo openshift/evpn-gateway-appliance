@@ -16,7 +16,7 @@ all:
     cloud_infra:
       hosts:
         infra-router:
-          evpn_bgp_ip: 10.44.44.2
+          evpn_bgp_ip: 10.100.0.1
           evpn_wireguard_tunnel_ip: 10.44.44.2/24
           evpn_wireguard_endpoint_ip: 192.0.2.2
           evpn_bgp_asn: 65100

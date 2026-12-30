@@ -23,6 +23,19 @@
     that: groups.get('onprem', []) | length > 0
     fail_msg: Define the appliances in onprem before provisioning AWS infrastructure.
 
+- name: Require each VPC CIDR to contain a second /24 subnet
+  ansible.builtin.assert:
+    that:
+      - item.cidr | ansible.utils.ipv4('network/prefix') is truthy
+      - item.cidr | ansible.utils.ipsubnet(24, 1) is truthy
+    fail_msg: "{{ item.name }} ({{ item.cidr }}) must be an IPv4 network large enough for two /24 subnets."
+    quiet: true
+  loop:
+    - {name: evpn_aws_infra_vpc_cidr, cidr: "{{ evpn_aws_infra_vpc_cidr }}"}
+    - {name: evpn_aws_workload_vpc_cidr, cidr: "{{ evpn_aws_workload_vpc_cidr }}"}
+  loop_control:
+    label: "{{ item.name }}"
+
 - name: Validate each appliance's AWS inputs from inventory
   ansible.builtin.include_role:
     name: evpn_aws_infra

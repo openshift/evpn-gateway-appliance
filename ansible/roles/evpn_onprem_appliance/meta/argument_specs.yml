@@ -29,7 +29,9 @@ argument_specs:
         type: str
         required: true
         choices: [wireguard, aws_vpn, direct-connect]
-        description: Shared fabric transport selector; Direct Connect's underlay is provided separately.
+        description: >-
+          Shared fabric transport selector. This role configures the WireGuard and IPsec endpoints
+          and the Direct Connect routes to evpn_direct_connect_next_hop.
       evpn_transport_mtu_mode:
         type: str
         choices: [safe, unsafe]
@@ -38,6 +40,11 @@ argument_specs:
         type: str
         required: true
         description: Shared EVPN BGP address, router ID and VXLAN endpoint, without a prefix.
+      evpn_direct_connect_next_hop:
+        type: str
+        description: >-
+          Direct Connect only; the customer router's address on the appliance's uplink. FRR routes
+          evpn_aws_infra_vpc_cidr and evpn_aws_workload_vpc_cidr to it.
       evpn_wireguard_tunnel_ip:
         type: str
         description: WireGuard interface IPv4 address including its prefix; the address must equal evpn_bgp_ip.
@@ -47,11 +54,11 @@ argument_specs:
       evpn_aws_infra_vpc_cidr:
         type: str
         default: 10.100.0.0/16
-        description: CIDR of the infra VPC; routed to the cloud over the tunnel.
+        description: CIDR of the infra VPC; routed to the cloud over the tunnel, or to evpn_direct_connect_next_hop for direct-connect.
       evpn_aws_workload_vpc_cidr:
         type: str
         default: 10.200.0.0/16
-        description: CIDR of the workload VPC; routed to the cloud over the tunnel.
+        description: CIDR of the workload VPC; routed to the cloud over the tunnel, or to evpn_direct_connect_next_hop for direct-connect.
       evpn_stretches:
         type: list
         elements: dict
@@ -104,10 +111,13 @@ argument_specs:
         assertions. Requires this role's inputs, but not a complete fabric inventory.
     options: *role_options
   preflight:
-    short_description: Check the multihoming uplinks without changing the host.
+    short_description: Check the appliance uplink without changing the host.
     description:
       - Requires the same complete argument specification as main, but does not run the semantic input assertions in validate.
-      - For a multihoming pair, selects the reserved IPsec interfaces or discovers the routed uplinks to all relays, distinct from the access port.
+      - >-
+        For a multihoming pair, selects the reserved IPsec interfaces or discovers the WireGuard uplinks to all relays,
+        distinct from loopback and the access port.
+      - For Direct Connect, checks the connected next hop, uplink MTU and routes within the VPC CIDRs.
       - Called before deployment by playbooks/preflight.yml and again by main before changing the appliance.
     options: *role_options
   health_check:
@@ -115,14 +125,18 @@ argument_specs:
     description:
       - Checks FRR, remote VTEPs per VNI, Ethernet Segment readiness for a multihomed pair, and transport health.
       - For IPsec, requires both Child SAs and both AWS underlay BGP peers; optionally checks AWS VPN telemetry on the controller.
-      - For other transports, checks the relay BGP session and WireGuard when selected.
-      - For WireGuard and IPsec, records loss and average RTT to every workload VTEP; total loss or no peers fails.
+      - For WireGuard, checks the relay BGP session and handshake.
+      - For Direct Connect, checks the 1550-byte path to every workload VTEP and optionally checks AWS DX telemetry on the controller.
+      - Records loss and average RTT to every workload VTEP; total loss or no peers fails.
       - Requires the same complete role inputs as main, even where the checks consume only a subset.
     options:
       <<: *role_options
       evpn_aws_vpn_health_check:
         type: bool
         description: Check AWS VgwTelemetry on the controller; defaults to true for aws_vpn, false for other transports. Disable only in emulation.
+      evpn_direct_connect_health_check:
+        type: bool
+        description: Check AWS Direct Connect on the controller; defaults to true for direct-connect, false for other transports. Disable only in emulation.
       evpn_health_check_workload:
         type: bool
         default: false

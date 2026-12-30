@@ -1,0 +1,26 @@
+---
+# Undo the Direct Connect ARP setting (main.yml) on a host that had it: teardown, or deploying another transport.
+# The setting's file is the marker; a run interrupted mid-undo leaves it renamed with .removing for the next run.
+- name: Find the Direct Connect ARP setting
+  ansible.builtin.find:
+    paths: /etc/sysctl.d
+    patterns: 99-ega-direct-connect.conf*
+  register: _evpn_onprem_appliance_dx_arp_files
+
+# sysctl --system reads only *.conf files, so the rename takes the setting out of the restore below.
+# Select the last assignment after sysctl expands wildcards and normalizes key names.
+# Keep the marker and running value intact if reading the configuration fails.
+- name: Restore the configured ARP setting (else 0), then remove the Direct Connect one
+  ansible.builtin.shell: >-
+    set -e;
+    set -o pipefail;
+    if [ -e /etc/sysctl.d/99-ega-direct-connect.conf ]; then
+    mv /etc/sysctl.d/99-ega-direct-connect.conf /etc/sysctl.d/99-ega-direct-connect.conf.removing; fi;
+    value=$(sysctl -e --dry-run --system |
+    awk '$1 == "net.ipv4.conf.all.arp_announce" && $2 == "=" { value = $3 } END { print value }');
+    sysctl -q -w "net.ipv4.conf.all.arp_announce=${value:-0}";
+    rm -f /etc/sysctl.d/99-ega-direct-connect.conf.removing
+  args:
+    executable: /bin/bash
+  changed_when: true
+  when: _evpn_onprem_appliance_dx_arp_files.matched > 0

@@ -5,6 +5,8 @@ argument_specs:
     description:
       - Provisions the infra and workload VPCs, the transit gateway, the EC2 routers and their security groups.
       - For IPsec, it also creates a Site-to-Site VPN per on-premises appliance; AWS generates the tunnel preshared keys, and tasks_from vpn_handoff reads them.
+      - For direct-connect, it associates the existing DX gateway (evpn_direct_connect_gateway_id) with the TGW, allowing the two VPC CIDRs;
+        it never changes the gateway or its VIFs.
       - Appliance BGP addresses, customer gateway inputs and tunnel records are read from the onprem hosts' inventory variables.
     options: &role_options
       evpn_aws_region:
@@ -43,10 +45,16 @@ argument_specs:
         type: bool
         default: false
         description: Explicitly allow admin ingress from 0.0.0.0/0. For disposable labs only.
+      evpn_direct_connect_gateway_id:
+        type: str
+        default: ""
+        description: >-
+          Existing Direct Connect gateway ID, required when evpn_transport_type is direct-connect; see the role README for
+          its requirements.
       evpn_transport_type:
         type: str
         required: true
-        choices: [wireguard, aws_vpn]
+        choices: [wireguard, aws_vpn, direct-connect]
         description: Shared transport selector; determines transport-specific provisioning.
       evpn_wireguard_port:
         type: int
