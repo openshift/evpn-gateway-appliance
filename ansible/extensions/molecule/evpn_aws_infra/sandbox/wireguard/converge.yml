@@ -19,6 +19,7 @@
   gather_facts: false
   vars:
     _ega_collection: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/ega-collection"
+    _ega_inventory_dir: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/ega-inventory"
     # Extra vars for every child playbook run: the state-derived project
     # name, region, key pair, admin CIDR and AMI keep the runs
     # self-sufficient (the role defaults the AMI through when unset). The
@@ -30,7 +31,7 @@
     # the sweep teardown of the tag-swept remains.
     _ega_wireguard_vars: >-
       evpn_aws_project_name={{ _ega_wg_project }} evpn_aws_region={{ _ega_region }}
-      evpn_aws_ssh_key_name={{ _ega_key_name }} evpn_aws_admin_cidr={{ _ega_admin_cidr }}
+      evpn_aws_ssh_key_name={{ _ega_key_name }} evpn_aws_admin_cidr={{ _ega_admin_cidr }} evpn_work_path={{ _ega_inventory_dir }}
   environment:
     ANSIBLE_ROLES_PATH: "{{ _ega_collection }}/roles"
     ANSIBLE_NOCOLOR: "1"
@@ -42,6 +43,26 @@
           - -a
           - "{{ playbook_dir }}/../../../../../."
           - "{{ _ega_collection }}"
+      changed_when: false
+
+    - name: Create the scratch inventory directory
+      ansible.builtin.file:
+        path: "{{ _ega_inventory_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Copy the scenario inventories for scratch provisioning writes
+      # Provisioning writes aws.generated.yml beside the first inventory
+      # source, so the child runs point at scratch copies: the generated
+      # inventory never touches the checkout, and every run starts clean.
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../{{ item }}"
+        dest: "{{ _ega_inventory_dir }}/{{ item }}"
+        mode: "0644"
+      loop:
+        - inventory-wireguard.yml
+        - inventory-ipsec.yml
+        - inventory-teardown.yml
       changed_when: false
 
     - name: Provision with WireGuard
@@ -271,17 +292,20 @@
         argv:
           - ansible-inventory
           - -i
-          - "{{ _ega_collection }}/inventory/hosts.yml"
+          - "{{ _ega_inventory_dir }}/aws.generated.yml"
           - --list
       changed_when: false
       register: _ega_wg_inventory
 
     - name: Read the generated inventory file
       ansible.builtin.slurp:
-        src: "{{ _ega_collection }}/inventory/hosts.yml"
+        src: "{{ _ega_inventory_dir }}/aws.generated.yml"
       register: _ega_wg_inventory_file
 
     - name: Require the generated inventory to match the provisioned routers
+      # The generated file carries only the relay's AWS addresses; the
+      # user-maintained settings (ansible_user, the on-prem hosts) live in
+      # the deployment's own inventory files.
       vars:
         _ega_parsed: "{{ _ega_wg_inventory.stdout | from_json }}"
         _ega_infra: "{{ _ega_wg_instances.instances | selectattr('tags.Name', 'equalto', _ega_wg_project ~ '-infra-router') | first }}"
@@ -291,8 +315,6 @@
           - _ega_parsed._meta.hostvars['infra-router'].ansible_host == _ega_infra.public_ip_address
           - _ega_parsed._meta.hostvars['infra-router'].evpn_bgp_ip == _ega_infra.private_ip_address
           - _ega_parsed._meta.hostvars['infra-router'].evpn_wireguard_endpoint_ip == _ega_infra.public_ip_address
-          - _ega_parsed._meta.hostvars['infra-router'].ansible_user == 'ec2-user'
-          - _ega_parsed._meta.hostvars['appliance-a'].evpn_trunk_interface is defined
           - _ega_raw is not search('(?i)preshared|secret')
           - _ega_raw is not search('BEGIN.*PRIVATE KEY')
         fail_msg: The generated inventory does not match the provisioned routers or carries secret material.

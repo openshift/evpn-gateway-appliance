@@ -122,7 +122,10 @@ def play(tmp, playbook, extra, *args, inventory=os.path.join(HERE, "hosts.yml"),
     env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], ANSIBLE_NOCOLOR="1",
                ANSIBLE_ROLES_PATH=os.path.join(ANSIBLE, "roles"), ANSIBLE_SHOW_CUSTOM_STATS="1",
                ANSIBLE_HOME=os.path.join(tmp, "ansible"), ANSIBLE_COLLECTIONS_PATH=collections, FAKE_K8S=k8s)
-    p = subprocess.run(["ansible-playbook", "-v", "-i", inventory,
+    # The scratch inventories are files; the preflight's work-path resolution
+    # requires evpn_work_path, so hand it the scratch dir on every invocation.
+    work_path = "-e", json.dumps({"evpn_work_path": str(tmp)})
+    p = subprocess.run(["ansible-playbook", "-v", "-i", inventory, *work_path,
                         os.path.join(HERE, playbook), "-e", extra, *args], env=env, capture_output=True, text=True)
     return p.returncode, p.stdout + p.stderr
 

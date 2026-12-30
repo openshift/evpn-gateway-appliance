@@ -36,7 +36,8 @@ playbooks/
 ├── teardown.yml                    Remove appliance/relay/VTEP configuration
 └── teardown_aws.yml                Destroy AWS infrastructure (irreversible)
 inventory/
-└── hosts.yml.j2                    Sample inventory template (real hosts.yml is generated, gitignored)
+├── group_vars/                    Sample fabric settings (tunnel, BGP, stretches)
+└── hosts.yml                      User-maintained host defaults (aws.generated.yml, gitignored, adds the relay)
 tools/
 └── check-collection-tarball.sh     CI: assert the built tarball ships only approved paths
 ```
@@ -105,17 +106,10 @@ ANSIBLE_CONFIG=/path/to/private/ansible.cfg \
 # Provisioning stops until an appliance is listed under onprem. Also set
 # evpn_aws_admin_cidr and evpn_preflight_accept_internet_mode_limits: true
 # in inventory/group_vars/all.yml (see Required variables below).
-cat > inventory/hosts.yml <<'EOF'
-all:
-  children:
-    onprem:
-      hosts:
-        appliance-a:
-          ansible_host: 192.0.2.10 # the appliance's management address
-EOF
-# Provision AWS infra and generate the inventory (run at least once):
+# Edit inventory/hosts.yml and set appliance-a's ansible_host to the
+# appliance's management address (the file's defaults suit a local dry run).
+# Provision AWS infra and generate the relay's addresses (run at least once):
 ansible-playbook playbooks/provision_aws.yml
-# (or hand-edit inventory/hosts.yml from inventory/hosts.yml.j2)
 # Note: this still provisions the legacy workload router, which the native
 # deploy does not configure (making it opt-in is a follow-up); discovery
 # reaches the OCP cluster over the connectivity your environment provides.
@@ -283,8 +277,9 @@ specifically:
   `bindep.txt`, `meta/execution-environment.yml`), `.ansible-lint`/`.yamllint`,
   and a tarball content-allowlist check — all required or recommended by
   `ci-bootstrap-spec.md` and previously missing entirely.
-- Excluded the real `inventory/hosts.yml` (held real lab public IPs) from
-  this import; only the safe `hosts.yml.j2` template is included.
+- Excluded the real generated inventory (held real lab public IPs) from
+  this import; only the safe template was included (now the tracked,
+  user-maintained `hosts.yml`).
 
 Still open, and **not** resolved by this change (see linked docs for
 ownership):

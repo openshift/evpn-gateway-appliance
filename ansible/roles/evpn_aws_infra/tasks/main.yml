@@ -212,10 +212,10 @@
       {{ _evpn_aws_infra_instances.instances
          | selectattr('instance_id', 'equalto', _evpn_aws_infra_stack.WorkloadRouterId) | first }}
   ansible.builtin.set_fact:
-    evpn_aws_infra_infra_public_ip: "{{ _evpn_aws_infra_infra_instance.public_ip_address }}"
-    evpn_aws_infra_infra_private_ip: "{{ _evpn_aws_infra_infra_instance.private_ip_address }}"
-    evpn_aws_infra_workload_public_ip: "{{ _evpn_aws_infra_workload_instance.public_ip_address }}"
-    evpn_aws_infra_workload_private_ip: "{{ _evpn_aws_infra_workload_instance.private_ip_address }}"
+    _evpn_aws_infra_public_ip: "{{ _evpn_aws_infra_infra_instance.public_ip_address }}"
+    _evpn_aws_infra_private_ip: "{{ _evpn_aws_infra_infra_instance.private_ip_address }}"
+    _evpn_aws_infra_workload_public_ip: "{{ _evpn_aws_infra_workload_instance.public_ip_address }}"
+    _evpn_aws_infra_workload_private_ip: "{{ _evpn_aws_infra_workload_instance.private_ip_address }}"
     cacheable: true
 
 - name: Display connection info
@@ -224,22 +224,22 @@
       ╔═══════════════════════════════════════════════════════╗
       ║   AWS Infrastructure Deployed                        ║
       ╠═══════════════════════════════════════════════════════╣
-      ║   Infra:    {{ evpn_aws_infra_infra_public_ip }} ({{ evpn_aws_infra_infra_private_ip }})
-      ║   Workload: {{ evpn_aws_infra_workload_public_ip }} ({{ evpn_aws_infra_workload_private_ip }})
+      ║   Infra:    {{ _evpn_aws_infra_public_ip }} ({{ _evpn_aws_infra_private_ip }})
+      ║   Workload: {{ _evpn_aws_infra_workload_public_ip }} ({{ _evpn_aws_infra_workload_private_ip }})
       ╚═══════════════════════════════════════════════════════╝
 
 # The only tagged tasks in the role: the API-only test lane skips these
 # (no real appliance listens); every AWS call and validation still runs.
 - name: Wait for SSH on Infra
   ansible.builtin.wait_for:
-    host: "{{ evpn_aws_infra_infra_public_ip }}"
+    host: "{{ _evpn_aws_infra_public_ip }}"
     port: 22
     timeout: 300
   tags: ["ssh_wait"]
 
 - name: Wait for SSH on Workload
   ansible.builtin.wait_for:
-    host: "{{ evpn_aws_infra_workload_public_ip }}"
+    host: "{{ _evpn_aws_infra_workload_public_ip }}"
     port: 22
     timeout: 300
   tags: ["ssh_wait"]
@@ -443,3 +443,6 @@
       {{ _evpn_aws_infra_stack_retire.exception | default('') }};
       check the stack's events, then rerun teardown_aws.yml.
   when: not _evpn_aws_infra_stack_keep
+
+- name: Write generated AWS inventory
+  ansible.builtin.include_tasks: inventory.yml

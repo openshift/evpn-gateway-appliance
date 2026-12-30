@@ -25,3 +25,13 @@ argument_specs:
           The workload (CUDN and on-premises VLAN) IP MTU, which the transport preflight requires to fit the transport's
           budget (vars/main.yml). 0, the default, reads the largest of the stretches' CUDN mtu (else the cluster's
           clusterNetworkMTU) on the controller, and fails if the cluster cannot be read.
+
+  work_path:
+    short_description: Resolve the controller's work path.
+    description:
+      - Validates evpn_work_path when set, otherwise sets it from a single directory inventory source; the result is writable.
+    options:
+      evpn_work_path:
+        type: str
+        default: ''
+        description: Existing work directory. Defaults to the directory inventory source only if exactly one source was provided.

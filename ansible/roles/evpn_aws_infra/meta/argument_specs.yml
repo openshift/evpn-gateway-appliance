@@ -24,6 +24,13 @@ argument_specs:
         type: str
         default: evpn-poc
         description: Resource-name prefix and project tag identifying the created resources.
+      evpn_work_path:
+        type: str
+        default: ''
+        description: >-
+          Existing directory the generated inventory (aws.generated.yml) is
+          written to. Defaults to the directory inventory source only if
+          exactly one source was provided.
       evpn_aws_infra_vpc_cidr:
         type: str
         default: 10.100.0.0/16

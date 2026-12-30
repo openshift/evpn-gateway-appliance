@@ -52,3 +52,4 @@ evpn_stretches:
 
 # ── AWS admin-plane access (evpn_aws_infra role) ───────────────
 # evpn_aws_admin_cidr: 203.0.113.4/32   # required by provision_aws.yml, no safe default (source-audit.md §1).
+# evpn_work_path:  # existing controller work directory; see the argument specs.

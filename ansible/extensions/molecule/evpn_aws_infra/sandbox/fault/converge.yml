@@ -19,6 +19,7 @@
   gather_facts: false
   vars:
     _ega_collection: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/ega-collection"
+    _ega_inventory_dir: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/ega-inventory"
     # Extra vars for every child playbook run: the state-derived project
     # name, region, key pair, admin CIDR and AMI keep the runs
     # self-sufficient (the role defaults the AMI through when unset), and
@@ -26,7 +27,7 @@
     # deletion carries the cleanup.
     _ega_vpn_vars: >-
       evpn_aws_project_name={{ _ega_vpn_project }} evpn_aws_region={{ _ega_region }}
-      evpn_aws_ssh_key_name={{ _ega_key_name }} evpn_aws_admin_cidr={{ _ega_admin_cidr }}
+      evpn_aws_ssh_key_name={{ _ega_key_name }} evpn_aws_admin_cidr={{ _ega_admin_cidr }} evpn_work_path={{ _ega_inventory_dir }}
   environment:
     ANSIBLE_ROLES_PATH: "{{ _ega_collection }}/roles"
     ANSIBLE_NOCOLOR: "1"
@@ -40,11 +41,31 @@
           - "{{ _ega_collection }}"
       changed_when: false
 
+    - name: Create the scratch inventory directory
+      ansible.builtin.file:
+        path: "{{ _ega_inventory_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Copy the scenario inventories for scratch provisioning writes
+      # Provisioning writes aws.generated.yml beside the first inventory
+      # source, so the child runs point at scratch copies: the generated
+      # inventory never touches the checkout, and every run starts clean.
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../{{ item }}"
+        dest: "{{ _ega_inventory_dir }}/{{ item }}"
+        mode: "0644"
+      loop:
+        - inventory-wireguard.yml
+        - inventory-ipsec.yml
+        - inventory-teardown.yml
+      changed_when: false
+
     - name: Fail provisioning mid-run and recover
       block:
         - name: Stat the inventory path before the failing run
           ansible.builtin.stat:
-            path: "{{ _ega_collection }}/inventory/hosts.yml"
+            path: "{{ _ega_inventory_dir }}/aws.generated.yml"
           register: _ega_inventory_before
 
         - name: Provision with an image the account cannot launch
@@ -80,7 +101,7 @@
 
         - name: Stat the inventory path after the failing run
           ansible.builtin.stat:
-            path: "{{ _ega_collection }}/inventory/hosts.yml"
+            path: "{{ _ega_inventory_dir }}/aws.generated.yml"
           register: _ega_inventory_after
 
         - name: Require the failing run not to publish an inventory

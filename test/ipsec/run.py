@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Render the real IPsec pair and exercise uplink discovery without target or AWS access."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -21,10 +22,13 @@ def main():
         env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"],
                    ANSIBLE_ROLES_PATH=str(root / "ansible/roles"))
         failed = 0
+        # Every invocation uses a scratch file inventory; the preflight's work-path
+        # resolution requires evpn_work_path, so hand it the scratch dir globally.
+        base = ["-e", json.dumps({"evpn_work_path": str(tmp)})]
 
         def check(name, args, want, success=False, forbidden=()):
             nonlocal failed
-            result = subprocess.run(["ansible-playbook", *args], env=env, capture_output=True, text=True)
+            result = subprocess.run(["ansible-playbook", *base, *args], env=env, capture_output=True, text=True)
             output = result.stdout + result.stderr
             ok = ((result.returncode == 0) == success and want in output
                   and not any(text in output for text in forbidden))

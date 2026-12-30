@@ -39,9 +39,10 @@ reconcile the template over reality and can revert out-of-band changes; this
 role is create-only and never updates.
 
 Either way, everything the collection runs after provisioning is tag-based
-and never touches the stack: the generated `inventory/hosts.yml` drives the
-deploy/health playbooks against the appliances, and `vpn_handoff`/
-`vpn_status` read the VPNs by `Project` tag.
+and never touches the stack: the split inventory — the user-maintained
+`hosts.yml` plus the generated `aws.generated.yml` beside the first inventory
+source — drives the deploy/health playbooks, and `vpn_handoff`/`vpn_status`
+read the VPNs by `Project` tag.
 
 ## AWS Site-to-Site VPN (`evpn_transport_type: aws_vpn`)
 
@@ -150,8 +151,9 @@ never in CI.
 
 ## Inputs and returned facts
 
-Inputs use the shared `evpn_aws_` and `evpn_transport_` names. Returned
-`evpn_aws_infra_{infra,workload}_{public,private}_ip` facts retain their role prefix.
+Inputs use the shared `evpn_aws_` and `evpn_transport_` names. The routers'
+addresses are internal facts: provisioning writes them to `aws.generated.yml`
+beside the first inventory source instead of returning them.
 
 ## Known limitations (tracked, not fixed by this role)
 
