@@ -72,7 +72,7 @@
     - name: Require independent EVPN peers and every appliance ASN at the workload
       vars:
         _relay: "{{ lookup('ansible.builtin.template', '../../ansible/roles/evpn_cloud_infra/templates/frr-infra-relay.conf.j2') }}"
-        _workload: "{{ lookup('ansible.builtin.template', '../../test/ansible/roles/evpn_cloud_workload/templates/frr-workload-vtep.conf.j2') }}"
+        _workload: "{{ lookup('ansible.builtin.template', '../../test/ansible/roles/evpn_emulated_workload/templates/frr-workload-vtep.conf.j2') }}"
       ansible.builtin.assert:
         that:
           - "('neighbor ' ~ hostvars[item].evpn_bgp_ip ~ ' remote-as ' ~ hostvars[item].evpn_bgp_asn) in _relay"

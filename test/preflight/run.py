@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Transport preflight and ping-baseline cases against canned inputs: run.py plays play.yml, deploy.yml,
-provision-aws.yml or baseline.yml per case. The `ping` symlink it creates runs this file as a fake iputils ping that
+provision_aws.yml or baseline.yml per case. The `ping` symlink it creates runs this file as a fake iputils ping that
 prints the case's canned output, and the `aws` symlink as an AWS CLI that must not be reached. A fake
 kubernetes.core.k8s_info serves the case's cluster objects (FAKE_K8S), or fails as if no cluster were reachable.
 """
@@ -122,7 +122,10 @@ def play(tmp, playbook, extra, *args, inventory=os.path.join(HERE, "hosts.yml"),
     env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], ANSIBLE_NOCOLOR="1",
                ANSIBLE_ROLES_PATH=os.path.join(ANSIBLE, "roles"), ANSIBLE_SHOW_CUSTOM_STATS="1",
                ANSIBLE_HOME=os.path.join(tmp, "ansible"), ANSIBLE_COLLECTIONS_PATH=collections, FAKE_K8S=k8s)
-    p = subprocess.run(["ansible-playbook", "-v", "-i", inventory,
+    # The scratch inventories are files; the preflight's work-path resolution
+    # requires evpn_work_path, so hand it the scratch dir on every invocation.
+    work_path = "-e", json.dumps({"evpn_work_path": str(tmp)})
+    p = subprocess.run(["ansible-playbook", "-v", "-i", inventory, *work_path,
                         os.path.join(HERE, playbook), "-e", extra, *args], env=env, capture_output=True, text=True)
     return p.returncode, p.stdout + p.stderr
 
@@ -162,13 +165,13 @@ def main():
                         or bool(re.search(r"changed=[1-9]", out))
                         or not out.rsplit("\nPLAY [", 1)[-1].startswith("Check the transport before deployment]"),
                         "budget of, changed=0, with preflight as the last play", rc, out))
-        # provision-aws.yml runs the preflight before any AWS call: the `aws` symlink records any call it gets.
+        # provision_aws.yml runs the preflight before any AWS call: the `aws` symlink records any call it gets.
         os.symlink(os.path.abspath(__file__), os.path.join(tmp, "aws"))
         for name, extra, want in (
                 ("provisioning without the acknowledgment", vars_(evpn_transport_type="wireguard"), "crosses the internet"),
                 ("provisioning with an undeclared MTU", vars_(evpn_transport_type="wireguard", evpn_preflight_workload_mtu=0,
                                                           **ACK), "Set evpn_preflight_workload_mtu")):
-            rc, out = play(tmp, os.path.join(ANSIBLE, "playbooks", "provision-aws.yml"), extra)
+            rc, out = play(tmp, os.path.join(ANSIBLE, "playbooks", "provision_aws.yml"), extra)
             called = os.path.exists(os.path.join(tmp, "aws.calls"))
             results.append((name, bad(rc, out, want) or called, want + ", with no AWS call", rc, out))
         # The shipped inventory and the role defaults leave both settings undeclared: no inventory hosts, so
@@ -182,7 +185,7 @@ def main():
                 ("role default MTU is undeclared", "empty", vars_(evpn_transport_type="wireguard", **ACK), "Set evpn_preflight_workload_mtu"),
                 ("shipped inventory lacks the acknowledgment", "shipped", "{}", "crosses the internet"),
                 ("shipped inventory MTU is undeclared", "shipped", vars_(**ACK), "Set evpn_preflight_workload_mtu")):
-            rc, out = play(tmp, os.path.join(ANSIBLE, "playbooks", "provision-aws.yml"), extra,
+            rc, out = play(tmp, os.path.join(ANSIBLE, "playbooks", "provision_aws.yml"), extra,
                            inventory=os.path.join(tmp, inv, "hosts.yml"))
             called = os.path.exists(os.path.join(tmp, "aws.calls"))
             results.append((name, bad(rc, out, want) or called, want + ", with no AWS call", rc, out))

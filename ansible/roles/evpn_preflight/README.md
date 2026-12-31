@@ -2,15 +2,16 @@
 
 Shared, read-only checks that block provisioning or deployment when transport
 settings are unsuitable. The role's `main` entry point currently checks
-internet-mode acknowledgment and workload MTU. See
-[`meta/argument_specs.yml`](meta/argument_specs.yml) for its input contract.
+internet-mode acknowledgment and workload MTU; its `work_path` entry point
+resolves the controller's work path.
+See [`meta/argument_specs.yml`](meta/argument_specs.yml) for its input contract.
 
 ## When it runs
 
 - `playbooks/preflight.yml` calls this role for every selected host in
   `onprem:cloud_infra`, using each host's inventory settings, after importing
   `validate_inventory.yml`. `deploy.yml` imports the preflight playbook before changing any host.
-- `provision-aws.yml` calls it on localhost before creating AWS resources.
+- `provision_aws.yml` calls it on localhost before creating AWS resources.
 - The preflight playbook can also be run independently.
 
 This role's checks do not contact the selected appliance or relay: assertions run on the
@@ -36,3 +37,9 @@ them on the controller. This role does not require the complete appliance or
 relay deployment inputs. On-premises interface MTUs are not inspected, and the
 checks do not configure MTU or MSS clamping. Direct Connect is not checked yet;
 its common post-deploy health checks remain.
+
+The `work_path` resolution honors `evpn_work_path`: an existing directory
+when set, else exactly one inventory source that is a directory — anything
+else fails instead of guessing. Facts do not survive across playbook
+invocations, so every invocation that needs the work path runs the entry
+point first; both provisioning playbooks (product and test lane) do.

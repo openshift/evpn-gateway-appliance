@@ -16,10 +16,12 @@
 #   ansible-builder build --build-arg EE_BASE_IMAGE=registry.ci.openshift.org/openshift/centos:stream10
 version: 3
 
-# The galaxy step resolves the collections' dependencies from Galaxy; see Dockerfile.ci
-# for why it runs without the response cache.
+# The galaxy step installs only the tarballs listed below, with --no-deps: the
+# dependency closure is pinned in ci/collections.yml and built into tarballs by
+# build.sh, so the build resolves nothing from a Galaxy server. --no-cache for
+# the same reason as Dockerfile.ci's Galaxy install.
 build_arg_defaults:
-  ANSIBLE_GALAXY_CLI_COLLECTION_OPTS: "--no-cache"
+  ANSIBLE_GALAXY_CLI_COLLECTION_OPTS: "--no-cache --no-deps"
 
 images:
   base_image:
@@ -40,6 +42,20 @@ dependencies:
       # the lane. Built alongside the product collection by build.sh. Not published.
       - name: _collection/network-evpn_gateway_test.tar.gz
         type: file
+      # The pinned dependency closure (ci/collections.yml): built into tarballs
+      # by build.sh from the exact pinned commits, so with --no-deps above the
+      # install needs no Galaxy server and the versions are reproducible. Keep
+      # the stable names in sync with ci/collections.yml.
+      - name: _collection/amazon-aws.tar.gz
+        type: file
+      - name: _collection/ansible-posix.tar.gz
+        type: file
+      - name: _collection/ansible-utils.tar.gz
+        type: file
+      - name: _collection/containers-podman.tar.gz
+        type: file
+      - name: _collection/kubernetes-core.tar.gz
+        type: file
 
 # Copy the collection tarball into the build context so the galaxy install can find it
 # (ansible-builder does not auto-stage local files referenced in galaxy requirements).
@@ -47,6 +63,16 @@ additional_build_files:
   - src: network-evpn_gateway.tar.gz
     dest: _collection
   - src: network-evpn_gateway_test.tar.gz
+    dest: _collection
+  - src: amazon-aws.tar.gz
+    dest: _collection
+  - src: ansible-posix.tar.gz
+    dest: _collection
+  - src: ansible-utils.tar.gz
+    dest: _collection
+  - src: containers-podman.tar.gz
+    dest: _collection
+  - src: kubernetes-core.tar.gz
     dest: _collection
 
 additional_build_steps:

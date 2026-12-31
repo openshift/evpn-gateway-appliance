@@ -1,412 +1,223 @@
 ---
 # ═══════════════════════════════════════════════════════════════════════
-# Provision AWS infrastructure: 2 VPCs + TGW + 2 EC2 instances
-# Uses AWS CLI directly (avoids Python 3.14 compatibility issues
-# with amazon.aws Ansible modules)
+# Provision AWS infrastructure: 2 VPCs + TGW + 1 cloud appliance, as ONE
+# CloudFormation stack per project
 #
-# NOTE: not certified-content eligible as written; migrating these CLI calls to
-# amazon.aws modules is an open follow-up (source-audit.md, "AWS role and
-# certified content").
+# The stack owns every resource: the VPCs, subnets, internet gateways and
+# route tables (an explicit table associated with each subnet), the Transit
+# Gateway and its VPC attachments, the security groups and routers, and —
+# for the AWS VPN transport — one customer gateway and VPN connection per
+# on-premises appliance with the pinned IKE/ESP profile on both tunnels.
+# For WireGuard the TGW's default association/propagation is disabled and
+# the routes, associations and propagations live in an explicit TGW route
+# table; for AWS VPN the AWS-managed default route table associates and
+# propagates the service-created VPN attachment (its ID is not referenceable
+# in a template).
+#
+# Provisioning is create-only by preflight: it refuses when a project
+# stack already exists (tasks/stacks.yml), because amazon.aws.cloudformation
+# would converge a repeated create into an update — nobody should provision
+# twice over the same project without tearing down first. A failed create
+# rolls back; teardown_aws.yml then deletes the rolled-back stack.
 # ═══════════════════════════════════════════════════════════════════════
 
 - name: Validate AWS provisioning inputs
   ansible.builtin.include_tasks: validate.yml
 
-- name: Set AWS region
+- name: Set AWS region and derived facts
   ansible.builtin.set_fact:
     _evpn_aws_infra_region: "{{ evpn_aws_region }}"
-    _evpn_aws_infra_admin_cidr: "{{ evpn_aws_admin_cidr if evpn_aws_admin_cidr | length > 0 else '0.0.0.0/0' }}"
+    _evpn_aws_infra_admin_cidrs: "{{ evpn_aws_admin_cidrs or ['0.0.0.0/0'] }}"
     _evpn_aws_infra_onprem_prefixes: >-
       {{ groups['onprem'] | map('extract', hostvars, 'evpn_bgp_ip')
          | map('regex_replace', '$', '/32') | list }}
+    _evpn_aws_infra_infra_subnet_cidr: "{{ evpn_aws_infra_vpc_cidr | ansible.utils.ipsubnet(24, 1) }}"
+    # Match the OpenShift installer for one AZ with external publishing:
+    # the private and public subnets each use one quarter of the VPC.
+    _evpn_aws_infra_workload_subnet_prefix: "{{ (evpn_aws_workload_vpc_cidr | ansible.utils.ipv4('prefix') | int) + 2 }}"
+
+- name: Set the workload subnet CIDR facts
+  # Separate tasks: a set_fact cannot reference another value it sets itself.
+  ansible.builtin.set_fact:
+    _evpn_aws_infra_workload_subnet_cidr: "{{ evpn_aws_workload_vpc_cidr | ansible.utils.ipsubnet(_evpn_aws_infra_workload_subnet_prefix, 0) }}"
+    _evpn_aws_infra_workload_public_subnet_cidr: "{{ evpn_aws_workload_vpc_cidr | ansible.utils.ipsubnet(_evpn_aws_infra_workload_subnet_prefix, 1) }}"
+
+- name: Set the security-group fabric CIDR facts
+  ansible.builtin.set_fact:
+    _evpn_aws_infra_sg_fabric_cidrs: >-
+      {{ [evpn_aws_infra_vpc_cidr, evpn_aws_workload_vpc_cidr] + _evpn_aws_infra_onprem_prefixes }}
 
 - name: Validate AWS Site-to-Site VPN inputs
   ansible.builtin.include_tasks: vpn_preflight.yml
   when: evpn_transport_type == 'aws_vpn'
 
+- name: Find the project's existing stacks
+  ansible.builtin.include_tasks: stacks.yml
+
+- name: Require teardown before reprovisioning a project stack
+  ansible.builtin.assert:
+    that: _evpn_aws_infra_project_stacks | length == 0
+    fail_msg: >-
+      A project stack already exists ({{ _evpn_aws_infra_project_stacks | map(attribute='StackName') | join(', ') }});
+      run teardown_aws.yml first before provisioning new VPCs and a TGW.
+
+- name: Find existing project VPCs
+  amazon.aws.ec2_vpc_net_info:
+    region: "{{ _evpn_aws_infra_region }}"
+    filters:
+      "tag:Project": "{{ evpn_aws_project_name }}"
+  register: _evpn_aws_infra_vpc_preflight_lookup
+
+- name: Require teardown before reprovisioning a project
+  # The tag-based guard covers the engine mode, which deletes the stack on a
+  # successful create: the retained VPCs are then the reprovision signal, for
+  # both transports. A leftover stack fires the check above first.
+  ansible.builtin.assert:
+    that: _evpn_aws_infra_vpc_preflight_lookup.vpcs | length == 0
+    fail_msg: >-
+      A project VPC already exists; run teardown_aws.yml first before
+      provisioning new VPCs and a TGW.
+
 # ── Look up AMI ─────────────────────────────────────────────────────
 - name: Look up CentOS Stream 10 AMI
   vars:
     _centos_ami_owner: "125523088429"  # public-safe: ok — public CentOS AWS account, not a secret
-  ansible.builtin.command: >
-    aws ec2 describe-images --region {{ _evpn_aws_infra_region }}
-    --owners {{ _centos_ami_owner }}
-    --filters "Name=name,Values=CentOS Stream 10 x86_64*"
-              "Name=architecture,Values=x86_64"
-    --query "sort_by(Images,&CreationDate)[-1].ImageId"
-    --output text
+  amazon.aws.ec2_ami_info:
+    region: "{{ _evpn_aws_infra_region }}"
+    owners:
+      - "{{ _centos_ami_owner }}"
+    filters:
+      name:
+        - "CentOS Stream 10 x86_64*"
+      architecture:
+        - x86_64
   register: _evpn_aws_infra_ami_lookup
-  changed_when: false
+  when: evpn_aws_ami == ""
+
+- name: Require the AMI lookup to return an image
+  ansible.builtin.assert:
+    that: _evpn_aws_infra_ami_lookup.images | length > 0
+    fail_msg: >-
+      No CentOS Stream 10 x86_64 AMI from the CentOS account was found in
+      {{ _evpn_aws_infra_region }}; set evpn_aws_ami to an image ID.
   when: evpn_aws_ami == ""
 
 - name: Set AMI ID
   ansible.builtin.set_fact:
-    _evpn_aws_infra_ami_id: "{{ evpn_aws_ami if evpn_aws_ami != '' else _evpn_aws_infra_ami_lookup.stdout | trim }}"
+    _evpn_aws_infra_ami_id: >-
+      {{ evpn_aws_ami if evpn_aws_ami != ''
+         else (_evpn_aws_infra_ami_lookup.images | sort(attribute='creation_date') | last).image_id }}
 
 - name: Display AMI
   ansible.builtin.debug:
     msg: "Using AMI: {{ _evpn_aws_infra_ami_id }}"
 
-# ── Infra VPC ───────────────────────────────────────────────────────
-- name: Create Infra VPC
-  ansible.builtin.command: >
-    aws ec2 create-vpc --region {{ _evpn_aws_infra_region }}
-    --cidr-block {{ evpn_aws_infra_vpc_cidr }}
-    --tag-specifications 'ResourceType=vpc,Tags=[{Key=Name,Value={{
-      evpn_aws_project_name }}-infra-vpc},{Key=Project,Value={{ evpn_aws_project_name }}}]'
-    --query Vpc.VpcId --output text
-  register: _evpn_aws_infra_infra_vpc
-  changed_when: true
+# ── Render and create the stack ────────────────────────────────────
+- name: Create the template scratch file
+  ansible.builtin.tempfile:
+    state: file
+    suffix: .ega-aws-stack.yml
+  register: _evpn_aws_infra_template_file
 
-- name: Enable DNS hostnames on Infra VPC
-  ansible.builtin.command: >
-    aws ec2 modify-vpc-attribute --region {{ _evpn_aws_infra_region }}
-    --vpc-id {{ _evpn_aws_infra_infra_vpc.stdout | trim }}
-    --enable-dns-hostnames
+- name: Render the stack template
+  # Generated from the same validated role inputs the argument specs and
+  # preflights checked; it carries no secret material (AWS generates the PSKs).
+  ansible.builtin.template:
+    src: stack.yml.j2
+    dest: "{{ _evpn_aws_infra_template_file.path }}"
+    mode: "0600"
+
+- name: Create the project stack
+  # The preflight above already refused when a project stack exists: the
+  # module would converge a repeated create into an update, so that refusal
+  # is the create-only guard. create_timeout moves the earlier 20-minute
+  # polling cap server-side: a stuck create rolls back instead of running on
+  # after the controller gave up. Default rollback on failure is kept.
+  amazon.aws.cloudformation:
+    region: "{{ _evpn_aws_infra_region }}"
+    state: present
+    stack_name: "{{ _evpn_aws_infra_stack_name }}"
+    template_body: "{{ lookup('ansible.builtin.file', _evpn_aws_infra_template_file.path) }}"
+    tags:
+      Project: "{{ evpn_aws_project_name }}"
+      Name: "{{ _evpn_aws_infra_stack_name }}"
+    create_timeout: 20
+  register: _evpn_aws_infra_stack_create
+  failed_when: false
+
+- name: Read the failed stack's events
+  # failed_when: false above forces failed=false into the registered result,
+  # so the module's own output is the only reliable signal: it reads
+  # "Stack CREATE complete" exactly when the create reached that state.
+  amazon.aws.cloudformation_info:
+    region: "{{ _evpn_aws_infra_region }}"
+    stack_name: "{{ _evpn_aws_infra_stack_name }}"
+    stack_events: true
+  register: _evpn_aws_infra_stack_events_lookup
   changed_when: false
+  when: not (_evpn_aws_infra_stack_create.output | default('') is search('CREATE complete'))
 
-- name: Create Infra subnet
-  ansible.builtin.command: >
-    aws ec2 create-subnet --region {{ _evpn_aws_infra_region }}
-    --vpc-id {{ _evpn_aws_infra_infra_vpc.stdout | trim }}
-    --cidr-block {{ evpn_aws_infra_vpc_cidr | ansible.utils.ipsubnet(24, 1) }}
-    --availability-zone {{ _evpn_aws_infra_region }}a
-    --tag-specifications 'ResourceType=subnet,Tags=[{Key=Name,Value={{
-      evpn_aws_project_name }}-infra-public},{Key=Project,Value={{ evpn_aws_project_name }}}]'
-    --query Subnet.SubnetId --output text
-  register: _evpn_aws_infra_infra_subnet
-  changed_when: true
+- name: Require the stack to have been created
+  vars:
+    _evpn_aws_infra_failed_resources: >-
+      {%- set out = [] -%}
+      {%- for e in _evpn_aws_infra_stack_events_lookup.cloudformation[_evpn_aws_infra_stack_name].stack_events
+         | default([]) -%}
+      {%- if e.resource_status in ['CREATE_FAILED', 'ROLLBACK_IN_PROGRESS'] -%}
+      {%- set _ = out.append({'Logical': e.logical_resource_id | default(''),
+                              'Type': e.resource_type | default(''),
+                              'Status': e.resource_status,
+                              'Reason': e.resource_status_reason | default('')}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ out }}
+  ansible.builtin.assert:
+    that: _evpn_aws_infra_stack_create.output | default('') is search('CREATE complete')
+    fail_msg: >-
+      Stack {{ _evpn_aws_infra_stack_name }} create failed:
+      {{ _evpn_aws_infra_stack_create.output | default('') }}
+      {{ _evpn_aws_infra_stack_create.msg | default('') }}
+      {{ _evpn_aws_infra_stack_create.exception | default('') }}
+      failed resources: {{ _evpn_aws_infra_failed_resources }}.
+      Run teardown_aws.yml before provisioning again.
 
-- name: Enable auto-assign public IP on Infra subnet
-  ansible.builtin.command: >
-    aws ec2 modify-subnet-attribute --region {{ _evpn_aws_infra_region }}
-    --subnet-id {{ _evpn_aws_infra_infra_subnet.stdout | trim }}
-    --map-public-ip-on-launch
-  changed_when: false
+# ── Read the stack back ────────────────────────────────────────────
+- name: Set the stack output facts
+  # The create returned the stack's outputs once it reached CREATE_COMPLETE.
+  ansible.builtin.set_fact:
+    _evpn_aws_infra_stack: "{{ _evpn_aws_infra_stack_create.stack_outputs }}"
 
-- name: Create Infra IGW
-  ansible.builtin.command: >
-    aws ec2 create-internet-gateway --region {{ _evpn_aws_infra_region }}
-    --tag-specifications 'ResourceType=internet-gateway,Tags=[{Key=Name,Value={{
-      evpn_aws_project_name }}-infra-igw},{Key=Project,Value={{ evpn_aws_project_name }}}]'
-    --query InternetGateway.InternetGatewayId --output text
-  register: _evpn_aws_infra_infra_igw
-  changed_when: true
+- name: Require the expected stack outputs
+  ansible.builtin.assert:
+    that:
+      - _evpn_aws_infra_stack.InfraVpcId is match('^vpc-')
+      - _evpn_aws_infra_stack.WorkloadVpcId is match('^vpc-')
+      - _evpn_aws_infra_stack.TgwId is match('^tgw-')
+      - _evpn_aws_infra_stack.InfraRouterId is match('^i-')
+      - _evpn_aws_infra_stack.WorkloadPrivateSubnetId is match('^subnet-')
+      - _evpn_aws_infra_stack.WorkloadPublicSubnetId is match('^subnet-')
+    fail_msg: The stack did not report the expected resource IDs.
 
-- name: Attach IGW to Infra VPC
-  ansible.builtin.command: >
-    aws ec2 attach-internet-gateway --region {{ _evpn_aws_infra_region }}
-    --internet-gateway-id {{ _evpn_aws_infra_infra_igw.stdout | trim }}
-    --vpc-id {{ _evpn_aws_infra_infra_vpc.stdout | trim }}
-  changed_when: true
+- name: Get the routers' addresses
+  amazon.aws.ec2_instance_info:
+    region: "{{ _evpn_aws_infra_region }}"
+    instance_ids:
+      - "{{ _evpn_aws_infra_stack.InfraRouterId }}"
+  register: _evpn_aws_infra_instances
 
-- name: Get Infra route table
-  ansible.builtin.command: >
-    aws ec2 describe-route-tables --region {{ _evpn_aws_infra_region }}
-    --filters "Name=vpc-id,Values={{ _evpn_aws_infra_infra_vpc.stdout | trim }}" "Name=association.main,Values=true"
-    --query "RouteTables[0].RouteTableId" --output text
-  register: _evpn_aws_infra_infra_rt
-  changed_when: false
-
-- name: Add default route to Infra RT
-  ansible.builtin.command: >
-    aws ec2 create-route --region {{ _evpn_aws_infra_region }}
-    --route-table-id {{ _evpn_aws_infra_infra_rt.stdout | trim }}
-    --destination-cidr-block 0.0.0.0/0
-    --gateway-id {{ _evpn_aws_infra_infra_igw.stdout | trim }}
-  register: _evpn_aws_infra_r
-  failed_when: _evpn_aws_infra_r.rc != 0 and 'already exists' not in _evpn_aws_infra_r.stderr
-  changed_when: _evpn_aws_infra_r.rc == 0
-
-# ── Workload VPC ────────────────────────────────────────────────────
-- name: Create Workload VPC
-  ansible.builtin.command: >
-    aws ec2 create-vpc --region {{ _evpn_aws_infra_region }}
-    --cidr-block {{ evpn_aws_workload_vpc_cidr }}
-    --tag-specifications 'ResourceType=vpc,Tags=[{Key=Name,Value={{
-      evpn_aws_project_name }}-workload-vpc},{Key=Project,Value={{ evpn_aws_project_name }}}]'
-    --query Vpc.VpcId --output text
-  register: _evpn_aws_infra_workload_vpc
-  changed_when: true
-
-- name: Enable DNS hostnames on Workload VPC
-  ansible.builtin.command: >
-    aws ec2 modify-vpc-attribute --region {{ _evpn_aws_infra_region }}
-    --vpc-id {{ _evpn_aws_infra_workload_vpc.stdout | trim }}
-    --enable-dns-hostnames
-  changed_when: false
-
-- name: Create Workload subnet
-  ansible.builtin.command: >
-    aws ec2 create-subnet --region {{ _evpn_aws_infra_region }}
-    --vpc-id {{ _evpn_aws_infra_workload_vpc.stdout | trim }}
-    --cidr-block {{ evpn_aws_workload_vpc_cidr | ansible.utils.ipsubnet(24, 1) }}
-    --availability-zone {{ _evpn_aws_infra_region }}a
-    --tag-specifications 'ResourceType=subnet,Tags=[{Key=Name,Value={{
-      evpn_aws_project_name }}-workload-public},{Key=Project,Value={{ evpn_aws_project_name }}}]'
-    --query Subnet.SubnetId --output text
-  register: _evpn_aws_infra_workload_subnet
-  changed_when: true
-
-- name: Enable auto-assign public IP on Workload subnet
-  ansible.builtin.command: >
-    aws ec2 modify-subnet-attribute --region {{ _evpn_aws_infra_region }}
-    --subnet-id {{ _evpn_aws_infra_workload_subnet.stdout | trim }}
-    --map-public-ip-on-launch
-  changed_when: false
-
-- name: Create Workload IGW
-  ansible.builtin.command: >
-    aws ec2 create-internet-gateway --region {{ _evpn_aws_infra_region }}
-    --tag-specifications 'ResourceType=internet-gateway,Tags=[{Key=Name,Value={{
-      evpn_aws_project_name }}-workload-igw},{Key=Project,Value={{ evpn_aws_project_name }}}]'
-    --query InternetGateway.InternetGatewayId --output text
-  register: _evpn_aws_infra_workload_igw
-  changed_when: true
-
-- name: Attach IGW to Workload VPC
-  ansible.builtin.command: >
-    aws ec2 attach-internet-gateway --region {{ _evpn_aws_infra_region }}
-    --internet-gateway-id {{ _evpn_aws_infra_workload_igw.stdout | trim }}
-    --vpc-id {{ _evpn_aws_infra_workload_vpc.stdout | trim }}
-  changed_when: true
-
-- name: Get Workload route table
-  ansible.builtin.command: >
-    aws ec2 describe-route-tables --region {{ _evpn_aws_infra_region }}
-    --filters "Name=vpc-id,Values={{ _evpn_aws_infra_workload_vpc.stdout | trim }}" "Name=association.main,Values=true"
-    --query "RouteTables[0].RouteTableId" --output text
-  register: _evpn_aws_infra_workload_rt
-  changed_when: false
-
-- name: Add default route to Workload RT
-  ansible.builtin.command: >
-    aws ec2 create-route --region {{ _evpn_aws_infra_region }}
-    --route-table-id {{ _evpn_aws_infra_workload_rt.stdout | trim }}
-    --destination-cidr-block 0.0.0.0/0
-    --gateway-id {{ _evpn_aws_infra_workload_igw.stdout | trim }}
-  register: _evpn_aws_infra_r
-  failed_when: _evpn_aws_infra_r.rc != 0 and 'already exists' not in _evpn_aws_infra_r.stderr
-  changed_when: _evpn_aws_infra_r.rc == 0
-
-# ── Transit Gateway ────────────────────────────────────────────────
-- name: Create Transit Gateway
-  ansible.builtin.command: >
-    aws ec2 create-transit-gateway --region {{ _evpn_aws_infra_region }}
-    --description "{{ evpn_aws_project_name }}-tgw"
-    --tag-specifications 'ResourceType=transit-gateway,Tags=[{Key=Name,Value={{
-      evpn_aws_project_name }}-tgw},{Key=Project,Value={{ evpn_aws_project_name }}}]'
-    --query TransitGateway.TransitGatewayId --output text
-  register: _evpn_aws_infra_tgw
-  changed_when: true
-
-- name: Wait for TGW to be available
-  ansible.builtin.command: >
-    aws ec2 describe-transit-gateways --region {{ _evpn_aws_infra_region }}
-    --transit-gateway-ids {{ _evpn_aws_infra_tgw.stdout | trim }}
-    --query "TransitGateways[0].State" --output text
-  register: _evpn_aws_infra_tgw_state
-  until: _evpn_aws_infra_tgw_state.stdout | trim == "available"
-  retries: 30
-  delay: 10
-  changed_when: false
-
-- name: Attach Infra VPC to TGW
-  ansible.builtin.command: >
-    aws ec2 create-transit-gateway-vpc-attachment --region {{ _evpn_aws_infra_region }}
-    --transit-gateway-id {{ _evpn_aws_infra_tgw.stdout | trim }}
-    --vpc-id {{ _evpn_aws_infra_infra_vpc.stdout | trim }}
-    --subnet-ids {{ _evpn_aws_infra_infra_subnet.stdout | trim }}
-    --tag-specifications 'ResourceType=transit-gateway-attachment,Tags=[{Key=Name,Value={{
-      evpn_aws_project_name }}-tgw-infra},{Key=Project,Value={{ evpn_aws_project_name }}}]'
-    --query TransitGatewayVpcAttachment.TransitGatewayAttachmentId --output text
-  register: _evpn_aws_infra_tgw_infra
-  changed_when: true
-
-- name: Attach Workload VPC to TGW
-  ansible.builtin.command: >
-    aws ec2 create-transit-gateway-vpc-attachment --region {{ _evpn_aws_infra_region }}
-    --transit-gateway-id {{ _evpn_aws_infra_tgw.stdout | trim }}
-    --vpc-id {{ _evpn_aws_infra_workload_vpc.stdout | trim }}
-    --subnet-ids {{ _evpn_aws_infra_workload_subnet.stdout | trim }}
-    --tag-specifications
-    'ResourceType=transit-gateway-attachment,Tags=[{Key=Name,Value={{
-      evpn_aws_project_name }}-tgw-workload},{Key=Project,Value={{ evpn_aws_project_name }}}]'
-    --query TransitGatewayVpcAttachment.TransitGatewayAttachmentId --output text
-  register: _evpn_aws_infra_tgw_workload
-  changed_when: true
-
-- name: Wait for TGW attachments to be available
-  ansible.builtin.command: >
-    aws ec2 describe-transit-gateway-vpc-attachments --region {{ _evpn_aws_infra_region }}
-    --transit-gateway-attachment-ids {{ item | trim }}
-    --query "TransitGatewayVpcAttachments[0].State" --output text
-  register: _evpn_aws_infra_tgw_att_state
-  until: _evpn_aws_infra_tgw_att_state.stdout | trim == "available"
-  retries: 60
-  delay: 10
-  changed_when: false
-  loop:
-    - "{{ _evpn_aws_infra_tgw_infra.stdout }}"
-    - "{{ _evpn_aws_infra_tgw_workload.stdout }}"
-  loop_control:
-    label: "{{ item | trim }}"
-
-# ── Cross-VPC routes ───────────────────────────────────────────────
-- name: Add Infra → Workload route via TGW
-  ansible.builtin.command: >
-    aws ec2 create-route --region {{ _evpn_aws_infra_region }}
-    --route-table-id {{ _evpn_aws_infra_infra_rt.stdout | trim }}
-    --destination-cidr-block {{ evpn_aws_workload_vpc_cidr }}
-    --transit-gateway-id {{ _evpn_aws_infra_tgw.stdout | trim }}
-  register: _evpn_aws_infra_r
-  failed_when: _evpn_aws_infra_r.rc != 0 and 'already exists' not in _evpn_aws_infra_r.stderr
-  changed_when: _evpn_aws_infra_r.rc == 0
-
-- name: Add Workload → Infra route via TGW
-  ansible.builtin.command: >
-    aws ec2 create-route --region {{ _evpn_aws_infra_region }}
-    --route-table-id {{ _evpn_aws_infra_workload_rt.stdout | trim }}
-    --destination-cidr-block {{ evpn_aws_infra_vpc_cidr }}
-    --transit-gateway-id {{ _evpn_aws_infra_tgw.stdout | trim }}
-  register: _evpn_aws_infra_r
-  failed_when: _evpn_aws_infra_r.rc != 0 and 'already exists' not in _evpn_aws_infra_r.stderr
-  changed_when: _evpn_aws_infra_r.rc == 0
-
-# ── Security Groups ────────────────────────────────────────────────
-- name: Create Infra router SG
-  ansible.builtin.command: >
-    aws ec2 create-security-group --region {{ _evpn_aws_infra_region }}
-    --group-name {{ evpn_aws_project_name }}-infra-router
-    --description "FRR router in Infra VPC"
-    --vpc-id {{ _evpn_aws_infra_infra_vpc.stdout | trim }}
-    --tag-specifications 'ResourceType=security-group,Tags=[{Key=Name,Value={{
-      evpn_aws_project_name }}-infra-router-sg},{Key=Project,Value={{ evpn_aws_project_name }}}]'
-    --query GroupId --output text
-  register: _evpn_aws_infra_infra_sg
-  changed_when: true
-
-- name: Configure Infra SG rules
-  # Admin-plane ingress scoped to evpn_aws_admin_cidr, not 0.0.0.0/0 (source-audit.md §1).
-  ansible.builtin.shell: |
-    SG={{ _evpn_aws_infra_infra_sg.stdout | trim }}
-    aws ec2 authorize-security-group-ingress --region {{ _evpn_aws_infra_region }} --group-id $SG \
-      --protocol tcp --port 22 --cidr {{ _evpn_aws_infra_admin_cidr }} 2>/dev/null || true
-    {% if evpn_transport_type == 'wireguard' %}
-    aws ec2 authorize-security-group-ingress --region {{ _evpn_aws_infra_region }} --group-id $SG \
-      --protocol udp --port {{ evpn_wireguard_port }} --cidr {{ _evpn_aws_infra_admin_cidr }} 2>/dev/null || true
-    {% endif %}
-    aws ec2 authorize-security-group-ingress --region {{ _evpn_aws_infra_region }} --group-id $SG \
-      --protocol -1 --cidr {{ evpn_aws_infra_vpc_cidr }} 2>/dev/null || true
-    aws ec2 authorize-security-group-ingress --region {{ _evpn_aws_infra_region }} --group-id $SG \
-      --protocol -1 --cidr {{ evpn_aws_workload_vpc_cidr }} 2>/dev/null || true
-    {% for prefix in _evpn_aws_infra_onprem_prefixes %}
-    aws ec2 authorize-security-group-ingress --region {{ _evpn_aws_infra_region }} --group-id $SG \
-      --protocol -1 --cidr {{ prefix }} 2>/dev/null || true
-    {% endfor %}
-  changed_when: false
-
-- name: Create Workload router SG
-  ansible.builtin.command: >
-    aws ec2 create-security-group --region {{ _evpn_aws_infra_region }}
-    --group-name {{ evpn_aws_project_name }}-workload-router
-    --description "FRR router in Workload VPC"
-    --vpc-id {{ _evpn_aws_infra_workload_vpc.stdout | trim }}
-    --tag-specifications 'ResourceType=security-group,Tags=[{Key=Name,Value={{
-      evpn_aws_project_name }}-workload-router-sg},{Key=Project,Value={{ evpn_aws_project_name }}}]'
-    --query GroupId --output text
-  register: _evpn_aws_infra_workload_sg
-  changed_when: true
-
-- name: Configure Workload SG rules
-  ansible.builtin.shell: |
-    SG={{ _evpn_aws_infra_workload_sg.stdout | trim }}
-    aws ec2 authorize-security-group-ingress --region {{ _evpn_aws_infra_region }} --group-id $SG \
-      --protocol tcp --port 22 --cidr {{ _evpn_aws_infra_admin_cidr }} 2>/dev/null || true
-    aws ec2 authorize-security-group-ingress --region {{ _evpn_aws_infra_region }} --group-id $SG \
-      --protocol -1 --cidr {{ evpn_aws_infra_vpc_cidr }} 2>/dev/null || true
-    aws ec2 authorize-security-group-ingress --region {{ _evpn_aws_infra_region }} --group-id $SG \
-      --protocol -1 --cidr {{ evpn_aws_workload_vpc_cidr }} 2>/dev/null || true
-    {% for prefix in _evpn_aws_infra_onprem_prefixes %}
-    aws ec2 authorize-security-group-ingress --region {{ _evpn_aws_infra_region }} --group-id $SG \
-      --protocol -1 --cidr {{ prefix }} 2>/dev/null || true
-    {% endfor %}
-  changed_when: false
-
-# ── EC2 Instances ──────────────────────────────────────────────────
-- name: Launch Infra router
-  ansible.builtin.command: >
-    aws ec2 run-instances --region {{ _evpn_aws_infra_region }}
-    --image-id {{ _evpn_aws_infra_ami_id }}
-    --instance-type {{ evpn_aws_instance_type }}
-    --key-name {{ evpn_aws_ssh_key_name }}
-    --subnet-id {{ _evpn_aws_infra_infra_subnet.stdout | trim }}
-    --security-group-ids {{ _evpn_aws_infra_infra_sg.stdout | trim }}
-    --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value={{
-      evpn_aws_project_name }}-infra-router},{Key=Project,Value={{ evpn_aws_project_name }}}]'
-    --query "Instances[0].InstanceId" --output text
-  register: _evpn_aws_infra_infra_instance_id
-  changed_when: true
-
-- name: Disable source/dest check on Infra router
-  ansible.builtin.command: >
-    aws ec2 modify-instance-attribute --region {{ _evpn_aws_infra_region }}
-    --instance-id {{ _evpn_aws_infra_infra_instance_id.stdout | trim }}
-    --source-dest-check '{"Value": false}'
-  changed_when: false
-
-- name: Launch Workload router
-  ansible.builtin.command: >
-    aws ec2 run-instances --region {{ _evpn_aws_infra_region }}
-    --image-id {{ _evpn_aws_infra_ami_id }}
-    --instance-type {{ evpn_aws_instance_type }}
-    --key-name {{ evpn_aws_ssh_key_name }}
-    --subnet-id {{ _evpn_aws_infra_workload_subnet.stdout | trim }}
-    --security-group-ids {{ _evpn_aws_infra_workload_sg.stdout | trim }}
-    --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value={{
-      evpn_aws_project_name }}-workload-router},{Key=Project,Value={{ evpn_aws_project_name }}}]'
-    --query "Instances[0].InstanceId" --output text
-  register: _evpn_aws_infra_workload_instance_id
-  changed_when: true
-
-- name: Disable source/dest check on Workload router
-  ansible.builtin.command: >
-    aws ec2 modify-instance-attribute --region {{ _evpn_aws_infra_region }}
-    --instance-id {{ _evpn_aws_infra_workload_instance_id.stdout | trim }}
-    --source-dest-check '{"Value": false}'
-  changed_when: false
-
-- name: Wait for instances to be running
-  ansible.builtin.command: >
-    aws ec2 wait instance-running --region {{ _evpn_aws_infra_region }}
-    --instance-ids {{ _evpn_aws_infra_infra_instance_id.stdout | trim }} {{ _evpn_aws_infra_workload_instance_id.stdout | trim }}
-  changed_when: false
-
-# ── Get instance IPs ──────────────────────────────────────────────
-- name: Get Infra router IPs
-  ansible.builtin.command: >
-    aws ec2 describe-instances --region {{ _evpn_aws_infra_region }}
-    --instance-ids {{ _evpn_aws_infra_infra_instance_id.stdout | trim }}
-    --query "Reservations[0].Instances[0].[PublicIpAddress,PrivateIpAddress]"
-    --output text
-  register: _evpn_aws_infra_infra_ips
-  changed_when: false
-
-- name: Get Workload router IPs
-  ansible.builtin.command: >
-    aws ec2 describe-instances --region {{ _evpn_aws_infra_region }}
-    --instance-ids {{ _evpn_aws_infra_workload_instance_id.stdout | trim }}
-    --query "Reservations[0].Instances[0].[PublicIpAddress,PrivateIpAddress]"
-    --output text
-  register: _evpn_aws_infra_workload_ips
-  changed_when: false
+- name: Require the router to be running
+  ansible.builtin.assert:
+    that: _evpn_aws_infra_instances.instances | selectattr('state.name', 'equalto', 'running') | list | length == 1
+    fail_msg: The router did not reach the running state.
 
 - name: Set IP facts
+  vars:
+    _evpn_aws_infra_infra_instance: >-
+      {{ _evpn_aws_infra_instances.instances
+         | selectattr('instance_id', 'equalto', _evpn_aws_infra_stack.InfraRouterId) | first }}
   ansible.builtin.set_fact:
-    evpn_aws_infra_infra_public_ip: "{{ _evpn_aws_infra_infra_ips.stdout.split()[0] }}"
-    evpn_aws_infra_infra_private_ip: "{{ _evpn_aws_infra_infra_ips.stdout.split()[1] }}"
-    evpn_aws_infra_workload_public_ip: "{{ _evpn_aws_infra_workload_ips.stdout.split()[0] }}"
-    evpn_aws_infra_workload_private_ip: "{{ _evpn_aws_infra_workload_ips.stdout.split()[1] }}"
+    _evpn_aws_infra_public_ip: "{{ _evpn_aws_infra_infra_instance.public_ip_address }}"
+    _evpn_aws_infra_private_ip: "{{ _evpn_aws_infra_infra_instance.private_ip_address }}"
     cacheable: true
 
 - name: Display connection info
@@ -415,69 +226,219 @@
       ╔═══════════════════════════════════════════════════════╗
       ║   AWS Infrastructure Deployed                        ║
       ╠═══════════════════════════════════════════════════════╣
-      ║   Infra:    {{ evpn_aws_infra_infra_public_ip }} ({{ evpn_aws_infra_infra_private_ip }})
-      ║   Workload: {{ evpn_aws_infra_workload_public_ip }} ({{ evpn_aws_infra_workload_private_ip }})
+      ║   Infra:    {{ _evpn_aws_infra_public_ip }} ({{ _evpn_aws_infra_private_ip }})
+      ║   OpenShift private subnet: {{ _evpn_aws_infra_stack.WorkloadPrivateSubnetId }}
+      ║   OpenShift public subnet:  {{ _evpn_aws_infra_stack.WorkloadPublicSubnetId }}
       ╚═══════════════════════════════════════════════════════╝
 
+# The only tagged tasks in the role: the API-only test lane skips these
+# (no real appliance listens); every AWS call and validation still runs.
 - name: Wait for SSH on Infra
   ansible.builtin.wait_for:
-    host: "{{ evpn_aws_infra_infra_public_ip }}"
+    host: "{{ _evpn_aws_infra_public_ip }}"
     port: 22
     timeout: 300
+  tags: ["ssh_wait"]
 
-- name: Wait for SSH on Workload
-  ansible.builtin.wait_for:
-    host: "{{ evpn_aws_infra_workload_public_ip }}"
-    port: 22
-    timeout: 300
-
-# ── Add on-prem route to workload VPC ──────────────────────────────
-- name: Add on-prem VTEP routes to Workload RT via TGW
-  ansible.builtin.command: >
-    aws ec2 create-route --region {{ _evpn_aws_infra_region }}
-    --route-table-id {{ _evpn_aws_infra_workload_rt.stdout | trim }}
-    --destination-cidr-block {{ item }}
-    --transit-gateway-id {{ _evpn_aws_infra_tgw.stdout | trim }}
-  register: _evpn_aws_infra_r
-  failed_when: _evpn_aws_infra_r.rc != 0 and 'already exists' not in _evpn_aws_infra_r.stderr
-  changed_when: _evpn_aws_infra_r.rc == 0
-  loop: "{{ _evpn_aws_infra_onprem_prefixes }}"
-
-# ── Add TGW static route for on-prem via infra ────────────────────
-- name: Get TGW route table
-  ansible.builtin.command: >
-    aws ec2 describe-transit-gateway-route-tables --region {{ _evpn_aws_infra_region }}
-    --filters "Name=transit-gateway-id,Values={{ _evpn_aws_infra_tgw.stdout | trim }}"
-    --query "TransitGatewayRouteTables[0].TransitGatewayRouteTableId" --output text
-  register: _evpn_aws_infra_tgw_rt
-  changed_when: false
-  when: evpn_transport_type != 'aws_vpn'
-
-- name: Provision AWS Site-to-Site VPN
-  ansible.builtin.include_tasks: vpn.yml
+# ── Read the VPN connections back ─────────────────────────────────
+- name: Set pinned VPN tunnel options
+  ansible.builtin.set_fact:
+    # Names and values: VpnTunnelOptionsSpecification and
+    # https://docs.aws.amazon.com/cli/latest/reference/ec2/create-vpn-connection.html.
+    # The nested list keys are lowercase because the readback arrives through
+    # ec2_vpc_vpn_info, whose snake_casing recurses into them ({"Value": x}
+    # becomes {"value": x}); the assertion below compares against this shape.
+    _evpn_aws_infra_vpn_pinned_options:
+      IKEVersions: [{value: ikev2}]
+      Phase1EncryptionAlgorithms: [{value: AES256-GCM-16}]
+      Phase1IntegrityAlgorithms: [{value: SHA2-256}]
+      Phase1DHGroupNumbers: [{value: 14}]
+      Phase2EncryptionAlgorithms: [{value: AES256-GCM-16}]
+      Phase2IntegrityAlgorithms: [{value: SHA2-256}]
+      Phase2DHGroupNumbers: [{value: 14}]
+      Phase1LifetimeSeconds: 28800
+      Phase2LifetimeSeconds: 3600
+      RekeyMarginTimeSeconds: 270
+      RekeyFuzzPercentage: 100
+      DPDTimeoutSeconds: 40
+      DPDTimeoutAction: clear
+      StartupAction: add
   when: evpn_transport_type == 'aws_vpn'
 
-- name: Add TGW static routes for on-prem VTEPs
-  ansible.builtin.command: >
-    aws ec2 create-transit-gateway-route --region {{ _evpn_aws_infra_region }}
-    --transit-gateway-route-table-id {{ _evpn_aws_infra_tgw_rt.stdout | trim }}
-    --destination-cidr-block {{ item }}
-    --transit-gateway-attachment-id {{ _evpn_aws_infra_tgw_infra.stdout | trim }}
-  register: _evpn_aws_infra_r
-  failed_when: _evpn_aws_infra_r.rc != 0 and 'already exists' not in _evpn_aws_infra_r.stderr
-  changed_when: _evpn_aws_infra_r.rc == 0
-  when: evpn_transport_type != 'aws_vpn'
-  loop: "{{ _evpn_aws_infra_onprem_prefixes }}"
-
-- name: Add on-prem VTEP routes to Infra RT via ENI
-  ansible.builtin.shell: |
-    ENI=$(aws ec2 describe-instances --region {{ _evpn_aws_infra_region }} \
-      --instance-ids {{ _evpn_aws_infra_infra_instance_id.stdout | trim }} \
-      --query "Reservations[0].Instances[0].NetworkInterfaces[0].NetworkInterfaceId" --output text)
-    aws ec2 create-route --region {{ _evpn_aws_infra_region }} \
-      --route-table-id {{ _evpn_aws_infra_infra_rt.stdout | trim }} \
-      --destination-cidr-block {{ item }} \
-      --network-interface-id $ENI 2>/dev/null || true
+- name: Wait for each VPN connection to be available and read it back
+  # The module result carries the tunnel pre-shared keys and the
+  # customer-gateway XML, so the whole task runs no_log; the flatten step
+  # below projects only the non-secret fields the assertions need.
+  amazon.aws.ec2_vpc_vpn_info:
+    region: "{{ _evpn_aws_infra_region }}"
+    vpn_connection_ids:
+      - "{{ _evpn_aws_infra_stack['VpnConnectionId' ~ (_evpn_aws_infra_vpn_index + 1)] }}"
+  register: _evpn_aws_infra_vpn_readback
+  until: >-
+    _evpn_aws_infra_vpn_readback.vpn_connections | default([]) | length > 0
+    and _evpn_aws_infra_vpn_readback.vpn_connections[0].state == 'available'
+  retries: 120
+  delay: 10
   changed_when: false
-  when: evpn_transport_type != 'aws_vpn'
-  loop: "{{ _evpn_aws_infra_onprem_prefixes }}"
+  no_log: true
+  when: evpn_transport_type == 'aws_vpn'
+  loop: "{{ _evpn_aws_infra_vpn_appliances }}"
+  loop_control:
+    index_var: _evpn_aws_infra_vpn_index
+    label: "{{ _evpn_aws_infra_vpn_appliance.customer_gateway_ip }}"
+    loop_var: _evpn_aws_infra_vpn_appliance
+
+- name: Flatten the VPN tunnel readback
+  # One entry per returned tunnel, carrying its appliance's customer gateway
+  # IP and inside CIDR, so the assertions below can loop a flat list. The
+  # projection copies ONLY the non-secret fields the assertions compare: the
+  # module's raw result also carries the pre-shared keys and the
+  # customer-gateway XML, and nothing downstream may retain them.
+  ansible.builtin.set_fact:
+    _evpn_aws_infra_vpn_tunnels: >-
+      {%- set out = [] -%}
+      {%- for _i in range(_evpn_aws_infra_vpn_appliances | length) -%}
+      {%- set _vpn = _evpn_aws_infra_vpn_readback.results[_i].vpn_connections[0] -%}
+      {%- for _t in _vpn.options.tunnel_options -%}
+      {%- set _ = out.append({'ip': _evpn_aws_infra_vpn_appliances[_i].customer_gateway_ip,
+                             'cidr': _t.tunnel_inside_cidr,
+                             'tunnel': {'OutsideIpAddress': _t.outside_ip_address | default(''),
+                                        'TunnelInsideCidr': _t.tunnel_inside_cidr | default(''),
+                                        'IKEVersions': _t.ike_versions | default([]),
+                                        'Phase1EncryptionAlgorithms': _t.phase1_encryption_algorithms | default([]),
+                                        'Phase1IntegrityAlgorithms': _t.phase1_integrity_algorithms | default([]),
+                                        'Phase1DHGroupNumbers': _t.phase1_dh_group_numbers | default([]),
+                                        'Phase2EncryptionAlgorithms': _t.phase2_encryption_algorithms | default([]),
+                                        'Phase2IntegrityAlgorithms': _t.phase2_integrity_algorithms | default([]),
+                                        'Phase2DHGroupNumbers': _t.phase2_dh_group_numbers | default([]),
+                                        'Phase1LifetimeSeconds': _t.phase1_lifetime_seconds | default(None),
+                                        'Phase2LifetimeSeconds': _t.phase2_lifetime_seconds | default(None),
+                                        'RekeyMarginTimeSeconds': _t.rekey_margin_time_seconds | default(None),
+                                        'RekeyFuzzPercentage': _t.rekey_fuzz_percentage | default(None),
+                                        'DPDTimeoutSeconds': _t.dpd_timeout_seconds | default(None),
+                                        'DPDTimeoutAction': _t.dpd_timeout_action | default(None),
+                                        'StartupAction': _t.startup_action | default(None)}}) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ out }}
+  when: evpn_transport_type == 'aws_vpn'
+
+- name: Require both requested VPN tunnels per appliance
+  ansible.builtin.assert:
+    that:
+      - _evpn_aws_infra_appliance_tunnels | length == 2
+      - _evpn_aws_infra_appliance_tunnels | map(attribute='cidr') | sort == item.tunnel_inside_cidrs | sort
+    fail_msg: >-
+      {{ item.customer_gateway_ip }}: AWS did not return both requested VPN tunnels; run
+      teardown_aws.yml and provision again.
+  vars:
+    _evpn_aws_infra_appliance_tunnels: >-
+      {{ _evpn_aws_infra_vpn_tunnels | selectattr('ip', 'equalto', item.customer_gateway_ip) | list }}
+  when: evpn_transport_type == 'aws_vpn'
+  loop: "{{ _evpn_aws_infra_vpn_appliances }}"
+  loop_control:
+    label: "{{ item.customer_gateway_ip }}"
+
+- name: Validate each VPN tunnel configuration
+  ansible.builtin.assert:
+    that:
+      - item.tunnel.OutsideIpAddress | default('') | ansible.utils.ipv4('address') != false
+      # Compare only the pinned non-secret fields, allowing AWS's additional fields.
+      # A field AWS omits comes back null from the query, so it fails too.
+      - >-
+        item.tunnel | dict2items | selectattr('key', 'in', _evpn_aws_infra_vpn_pinned_options) | items2dict ==
+        _evpn_aws_infra_vpn_pinned_options
+    fail_msg: >-
+      {{ item.ip }} ({{ item.cidr }}): AWS did not apply the requested VPN tunnel options;
+      run teardown_aws.yml and provision again.
+  when: evpn_transport_type == 'aws_vpn'
+  loop: "{{ _evpn_aws_infra_vpn_tunnels }}"
+  loop_control:
+    label: "{{ item.ip }} {{ item.cidr }}"
+
+# ── Engine mode: retire the provisioning stack ─────────────────────
+- name: Set the stack retention fact
+  # With no user-provided stack name the stack is only a provisioning engine:
+  # after every validation has passed, its resources are marked for retention
+  # — associations included, because an unretained subnet association would
+  # rebind the subnet to the empty main table — and the stack is deleted,
+  # leaving only the tag-swept resources behind.
+  ansible.builtin.set_fact:
+    _evpn_aws_infra_stack_retain: true
+  when: not _evpn_aws_infra_stack_keep
+
+- name: Render the retaining stack template
+  ansible.builtin.template:
+    src: stack.yml.j2
+    dest: "{{ _evpn_aws_infra_template_file.path }}"
+    mode: "0600"
+  when: not _evpn_aws_infra_stack_keep
+
+- name: Mark the stack's resources for retention
+  # present with the retaining template performs the DeletionPolicy-only
+  # update, which touches no resources. "No updates are to be performed" is
+  # not tolerated silently: the stored template check below fails instead of
+  # deleting an unretained stack.
+  amazon.aws.cloudformation:
+    region: "{{ _evpn_aws_infra_region }}"
+    state: present
+    stack_name: "{{ _evpn_aws_infra_stack_name }}"
+    template_body: "{{ lookup('ansible.builtin.file', _evpn_aws_infra_template_file.path) }}"
+    tags:
+      Project: "{{ evpn_aws_project_name }}"
+      Name: "{{ _evpn_aws_infra_stack_name }}"
+  register: _evpn_aws_infra_stack_retain_update
+  failed_when: false
+  when: not _evpn_aws_infra_stack_keep
+
+- name: Read the stack's stored template
+  amazon.aws.cloudformation_info:
+    region: "{{ _evpn_aws_infra_region }}"
+    stack_name: "{{ _evpn_aws_infra_stack_name }}"
+    stack_template: true
+  register: _evpn_aws_infra_stored_template_lookup
+  changed_when: false
+  when: not _evpn_aws_infra_stack_keep
+
+- name: Require the stored template to retain the resources before deleting
+  # The safety gate for the delete below: the stack's STORED template must
+  # carry the retention policy, or deleting it would destroy the deployment.
+  vars:
+    _evpn_aws_infra_stored_template: >-
+      {{ _evpn_aws_infra_stored_template_lookup.cloudformation[_evpn_aws_infra_stack_name].stack_template
+         | default('') }}
+  ansible.builtin.assert:
+    that:
+      - _evpn_aws_infra_stack_retain_update.output | default('') is search('UPDATE complete')
+      - _evpn_aws_infra_stored_template is search('DeletionPolicy')
+      - _evpn_aws_infra_stored_template is search('Retain')
+    fail_msg: >-
+      The stack's resources were not marked for retention:
+      {{ _evpn_aws_infra_stack_retain_update.output | default('') }}
+      {{ _evpn_aws_infra_stack_retain_update.msg | default('') }}
+      {{ _evpn_aws_infra_stack_retain_update.exception | default('') }};
+      refusing to delete the stack. Run teardown_aws.yml, then provision again.
+  when: not _evpn_aws_infra_stack_keep
+
+- name: Delete the provisioning stack
+  amazon.aws.cloudformation:
+    region: "{{ _evpn_aws_infra_region }}"
+    state: absent
+    stack_name: "{{ _evpn_aws_infra_stack_name }}"
+  register: _evpn_aws_infra_stack_retire
+  failed_when: false
+  when: not _evpn_aws_infra_stack_keep
+
+- name: Require the provisioning stack to be gone
+  ansible.builtin.assert:
+    that: _evpn_aws_infra_stack_retire.output | default('') is search('Stack Deleted')
+    fail_msg: >-
+      Deleting the provisioning stack did not finish:
+      {{ _evpn_aws_infra_stack_retire.output | default('') }}
+      {{ _evpn_aws_infra_stack_retire.msg | default('') }}
+      {{ _evpn_aws_infra_stack_retire.exception | default('') }};
+      check the stack's events, then rerun teardown_aws.yml.
+  when: not _evpn_aws_infra_stack_keep
+
+- name: Write generated AWS inventory
+  ansible.builtin.include_tasks: inventory.yml

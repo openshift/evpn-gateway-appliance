@@ -1,8 +1,10 @@
-# evpn_cloud_workload
+# evpn_emulated_workload
 
 Configures the workload-VPC standalone EVPN VTEP, emulating OpenShift's
 workload EVPN: per-stretch VXLAN interfaces and bridges, FRR configuration,
-and peering with the infra relay.
+and peering with the infra relay. (Renamed from `evpn_cloud_workload` when the
+AWS lab workload machinery moved to its own role,
+`evpn_aws_emulated`.)
 
 > **Not part of the supported production design.** This standalone VTEP
 > validated the original proof of concept, but is removed from production,

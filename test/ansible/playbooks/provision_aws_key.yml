@@ -1,0 +1,15 @@
+---
+# Prepare the AWS side of the lab run: import the lane's ephemeral SSH key as
+# the run's EC2 key pair. A thin wrapper over evpn_aws_emulated's
+# prepare entry point.
+- name: Import the lane SSH key as the run's EC2 key pair
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Import the lane SSH key as the run's EC2 key pair
+      ansible.builtin.include_role:
+        name: network.evpn_gateway_test.evpn_aws_emulated
+        tasks_from: prepare

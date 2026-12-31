@@ -32,11 +32,12 @@ playbooks/
 ├── validate_inventory.yml          Check appliance and relay inventory for deployment
 ├── health_check.yml                Validation only
 ├── preflight.yml                   Read-only transport checks (deploy.yml runs them first)
-├── provision-aws.yml               Provision AWS infra, update inventory
+├── provision_aws.yml               Provision AWS infra, update inventory
 ├── teardown.yml                    Remove appliance/relay/VTEP configuration
-└── teardown-aws.yml                Destroy AWS infrastructure (irreversible)
+└── teardown_aws.yml                Destroy AWS infrastructure (irreversible)
 inventory/
-└── hosts.yml.j2                    Sample inventory template (real hosts.yml is generated, gitignored)
+├── group_vars/                    Sample fabric settings (tunnel, BGP, stretches)
+└── hosts.yml                      User-maintained host defaults (aws.generated.yml, gitignored, adds the relay)
 tools/
 └── check-collection-tarball.sh     CI: assert the built tarball ships only approved paths
 ```
@@ -59,7 +60,7 @@ ANSIBLE_CONFIG=/path/to/private/ansible.cfg \
   ansible-galaxy collection install network.evpn_gateway
 ```
 
-For source-checkout use, follow Quick start below. `provision-aws.yml` requires
+For source-checkout use, follow Quick start below. `provision_aws.yml` requires
 its unshipped `inventory/` template.
 
 ## Prerequisites (control node)
@@ -78,7 +79,7 @@ The machine running these playbooks needs:
 - **System** — `wireguard-tools` (the WireGuard key pair is generated on the
   control node); see `bindep.txt`.
 - **AWS** — credentials available in your environment for
-  `provision-aws.yml`/`teardown-aws.yml`, e.g.
+  `provision_aws.yml`/`teardown_aws.yml`, e.g.
   `source <(aws configure export-credentials --format env)` with AWS CLI v2 (the `awscli`
   that `requirements.txt` installs is v1, so run it outside that environment).
   Provisioning runs locally without Ansible privilege escalation, using the
@@ -103,21 +104,14 @@ cd ansible
 ANSIBLE_CONFIG=/path/to/private/ansible.cfg \
   ansible-galaxy collection install .
 # Provisioning stops until an appliance is listed under onprem. Also set
-# evpn_aws_admin_cidr and evpn_preflight_accept_internet_mode_limits: true
+# evpn_aws_admin_cidrs and evpn_preflight_accept_internet_mode_limits: true
 # in inventory/group_vars/all.yml (see Required variables below).
-cat > inventory/hosts.yml <<'EOF'
-all:
-  children:
-    onprem:
-      hosts:
-        appliance-a:
-          ansible_host: 192.0.2.10 # the appliance's management address
-EOF
-# Provision AWS infra and generate the inventory (run at least once):
-ansible-playbook playbooks/provision-aws.yml
-# (or hand-edit inventory/hosts.yml from inventory/hosts.yml.j2)
-# Note: this still provisions the legacy workload router, which the native
-# deploy does not configure (making it opt-in is a follow-up); discovery
+# Edit inventory/hosts.yml and set appliance-a's ansible_host to the
+# appliance's management address (the file's defaults suit a local dry run).
+# Provision AWS infra and generate the relay's addresses (run at least once):
+ansible-playbook playbooks/provision_aws.yml
+# Note: only the cloud appliance is provisioned; the optional lab workload
+# VM is a test-collection opt-in (see test/ansible/README.md). Discovery
 # reaches the OCP cluster over the connectivity your environment provides.
 # The cloud infra role discovers OCP frr-k8s peers, then deploys the relay and appliance:
 ansible-playbook playbooks/deploy.yml
@@ -128,7 +122,7 @@ For the AWS Site-to-Site VPN, set `evpn_transport_type: aws_vpn` and
 each appliance's `evpn_aws_vpn_customer_gateway_ip` (its static public IPv4
 address), `evpn_bgp_asn`, and two `evpn_aws_vpn_tunnels[].inside_cidr` records
 before provisioning, then run the same playbooks. To tear down, run
-`teardown.yml` before `teardown-aws.yml`. Provisioning is not rerunnable, so to
+`teardown.yml` before `teardown_aws.yml`. Provisioning is not rerunnable, so to
 change transport, tear down and provision again.
 Two appliances form one multihoming Ethernet Segment pair: distinct VTEP addresses and
 `evpn_bgp_asn` values, a shared ESI and anycast gateways, and one shared edge L2 through LACP.
@@ -157,7 +151,7 @@ test collection's teardown playbook.
 
 AWS resources, installed packages, embedded images, host-wide IP-forwarding
 settings and the controller's `.wg-keys/keys.yml` cache are retained. Delete cached
-keys separately if retiring the deployment; `teardown-aws.yml` destroys the AWS
+keys separately if retiring the deployment; `teardown_aws.yml` destroys the AWS
 resources.
 
 ## Health checks
@@ -212,7 +206,7 @@ ones (`evpn_transport_type`, `evpn_bgp_workload_asn`, `evpn_stretches`) are norm
 `inventory/group_vars/all.yml`. Set `evpn_bgp_ip`, `evpn_bgp_asn`, trunk and monitoring settings per host;
 keep `evpn_aws_vpn_bgp_asn` under `onprem`. Notably:
 
-- **`evpn_aws_admin_cidr`** has no safe default — `evpn_aws_infra`
+- **`evpn_aws_admin_cidrs`** has no safe default — `evpn_aws_infra`
   fails closed until you set it, unless you explicitly set
   **`evpn_aws_allow_open_admin_cidr: true`** to allow `0.0.0.0/0`
   (disposable labs only). See that role's README.
@@ -283,8 +277,9 @@ specifically:
   `bindep.txt`, `meta/execution-environment.yml`), `.ansible-lint`/`.yamllint`,
   and a tarball content-allowlist check — all required or recommended by
   `ci-bootstrap-spec.md` and previously missing entirely.
-- Excluded the real `inventory/hosts.yml` (held real lab public IPs) from
-  this import; only the safe `hosts.yml.j2` template is included.
+- Excluded the real generated inventory (held real lab public IPs) from
+  this import; only the safe template was included (now the tracked,
+  user-maintained `hosts.yml`).
 
 Still open, and **not** resolved by this change (see linked docs for
 ownership):
@@ -293,11 +288,11 @@ ownership):
   filtering) — only a defensive `maximum-prefix` backstop; IPsec underlay IPv4 uses prefix lists. Needs
   Networking to design the actual policy
   (source-audit.md §1, "No BGP policy or limits").
-- `evpn_aws_infra`, including `teardown-aws.yml` for every transport, needs the AWS CLI, which
+- `evpn_aws_infra`, including `teardown_aws.yml` for every transport, needs the AWS CLI, which
   AAP's supported EE lacks.
 - The image's exporters bind loopback and are unauthenticated; scraping them from another
   host is not supported yet.
-- Hosts without the appliance image, such as `provision-aws.yml`'s CentOS cloud routers,
+- Hosts without the appliance image, such as `provision_aws.yml`'s CentOS cloud appliance,
   run no exporters.
 - Collection shape (layout) and publication channel are unresolved.
 - The router AMI is selected by a "latest CentOS Stream 10" lookup, not a

@@ -1,22 +1,87 @@
 ---
 # Tear down all AWS infrastructure created by this role.
-# Usage: ansible-playbook playbooks/teardown-aws.yml
+# Usage: ansible-playbook playbooks/teardown_aws.yml
+#
+# The project's CloudFormation stacks go first: they own nearly everything,
+# including the rolled-back stack a failed create leaves behind. The
+# tag-scoped resource sweep that follows is the safety net for anything not
+# in a stack (a partial failure, or the engine mode's retained resources)
+# and must leave nothing project-tagged behind.
 
 - name: Validate the project name
   ansible.builtin.include_tasks: project_name.yml
 
+- name: Find the project's stacks
+  ansible.builtin.include_tasks: stacks.yml
+
+- name: Delete the project's stacks
+  # ROLLBACK_COMPLETE and DELETE_FAILED stacks are deletable; the module
+  # polls each deletion to completion, so there is no separate wait.
+  amazon.aws.cloudformation:
+    region: "{{ evpn_aws_region }}"
+    state: absent
+    stack_name: "{{ item.StackName }}"
+  register: _evpn_aws_infra_stack_delete
+  failed_when: false
+  when: item.Status not in ['DELETE_IN_PROGRESS', 'DELETE_COMPLETE']
+  loop: "{{ _evpn_aws_infra_project_stacks }}"
+  loop_control:
+    label: "{{ item.StackName }}"
+
+- name: Wait for the stacks already deleting to disappear
+  # A stack caught mid-delete (DELETE_IN_PROGRESS) is not delete-called
+  # again; it must still be gone before the sweep below, which cannot touch
+  # resources the stack still owns. A fully deleted stack disappears from
+  # the lookup; DELETE_FAILED is terminal and handled by the assertion below.
+  amazon.aws.cloudformation_info:
+    region: "{{ evpn_aws_region }}"
+    stack_name: "{{ item.StackName }}"
+  register: _evpn_aws_infra_stack_deleting_state
+  failed_when: false
+  changed_when: false
+  until: _evpn_aws_infra_stack_deleting_state.cloudformation | length == 0
+  retries: 80
+  delay: 15
+  when: item.Status in ['DELETE_IN_PROGRESS', 'DELETE_COMPLETE']
+  loop: "{{ _evpn_aws_infra_project_stacks }}"
+  loop_control:
+    label: "{{ item.StackName }}"
+
+- name: Require every stack to have been deleted
+  vars:
+    _evpn_aws_infra_delete_failed: >-
+      {{ _evpn_aws_infra_stack_delete.results | default([])
+         | selectattr('failed', 'defined') | selectattr('failed') | list }}
+    _evpn_aws_infra_delete_stuck: >-
+      {{ _evpn_aws_infra_stack_deleting_state.results | default([])
+         | selectattr('cloudformation', 'defined') | selectattr('cloudformation') | list }}
+  ansible.builtin.assert:
+    that:
+      - _evpn_aws_infra_delete_failed | length == 0
+      - _evpn_aws_infra_delete_stuck | length == 0
+    fail_msg: >-
+      Stack deletion did not finish for
+      {{ (_evpn_aws_infra_delete_failed + _evpn_aws_infra_delete_stuck)
+         | map(attribute='item') | map(attribute='StackName') | list }}:
+      check the stacks' events for the blocking resources, then rerun teardown_aws.yml.
+
 # Runs for every transport so a VPN left by an earlier ipsec run cannot leak
-# or block TGW deletion; it is a no-op when none exists. It runs first, so a missing VPN
-# describe permission fails before anything is deleted.
+# or block TGW deletion; it is a no-op when none exists. It is a no-op after
+# stack deletion too: the stacks owned the VPNs. A missing VPN describe
+# permission fails before anything is deleted by the sweep.
 - name: Tear down AWS Site-to-Site VPN
   ansible.builtin.include_tasks: teardown_vpn.yml
 
+# ── Resource sweep: the safety net ─────────────────────────────────
+# Everything below is tag-scoped and normally a no-op after stack deletion;
+# it catches the engine mode's retained resources and anything a failed run
+# left behind. Teardown still needs only the project name and Region.
 - name: Find EC2 instances
   amazon.aws.ec2_instance_info:
     region: "{{ evpn_aws_region }}"
     filters:
       "tag:Project": "{{ evpn_aws_project_name }}"
-      instance-state-name: ["running", "stopped"]
+      instance-state-name: ["pending", "running", "stopping", "stopped", "shutting-down"]
   register: _evpn_aws_infra_instances
 
 - name: Terminate EC2 instances
@@ -27,12 +92,58 @@
     wait: true
   when: _evpn_aws_infra_instances.instances | length > 0
 
-- name: Find TGW attachments
-  amazon.aws.ec2_transit_gateway_vpc_attachment_info:
+# Scope attachments by the project's Transit Gateways, not by their own tags: AWS refuses
+# to delete a TGW while any attachment exists, so every attachment on a project TGW must go,
+# including one a failed or foreign run left untagged.
+- name: Find Transit Gateways
+  amazon.aws.ec2_transit_gateway_info:
     region: "{{ evpn_aws_region }}"
     filters:
       "tag:Project": "{{ evpn_aws_project_name }}"
+  register: _evpn_aws_infra_tgws
+
+- name: Find workload NAT gateways
+  amazon.aws.ec2_vpc_nat_gateway_info:
+    region: "{{ evpn_aws_region }}"
+    filters:
+      "tag:Project": "{{ evpn_aws_project_name }}"
+      state: [pending, available, deleting, failed]
+  register: _evpn_aws_infra_nat_gateways
+
+- name: Delete workload NAT gateways
+  amazon.aws.ec2_vpc_nat_gateway:
+    region: "{{ evpn_aws_region }}"
+    nat_gateway_id: "{{ item.nat_gateway_id }}"
+    state: absent
+    wait: true
+  loop: "{{ _evpn_aws_infra_nat_gateways.result | default([]) }}"
+  loop_control:
+    label: "{{ item.nat_gateway_id }}"
+
+- name: Find project Elastic IPs
+  amazon.aws.ec2_eip_info:
+    region: "{{ evpn_aws_region }}"
+    filters:
+      "tag:Project": "{{ evpn_aws_project_name }}"
+  register: _evpn_aws_infra_eips
+
+- name: Release project Elastic IPs
+  amazon.aws.ec2_eip:
+    region: "{{ evpn_aws_region }}"
+    public_ip: "{{ item.public_ip }}"
+    release_on_disassociation: true
+    state: absent
+  loop: "{{ _evpn_aws_infra_eips.addresses | default([]) }}"
+  loop_control:
+    label: "{{ item.allocation_id }}"
+
+- name: Find TGW attachments on the project Transit Gateways
+  amazon.aws.ec2_transit_gateway_vpc_attachment_info:
+    region: "{{ evpn_aws_region }}"
+    filters:
+      transit-gateway-id: "{{ _evpn_aws_infra_tgws.transit_gateways | map(attribute='transit_gateway_id') | list }}"
   register: _evpn_aws_infra_tgw_attachments
+  when: _evpn_aws_infra_tgws.transit_gateways | length > 0
 
 - name: Delete TGW attachments
   amazon.aws.ec2_transit_gateway_vpc_attachment:
@@ -40,17 +151,54 @@
     state: absent
     region: "{{ evpn_aws_region }}"
     wait: true
-  loop: "{{ _evpn_aws_infra_tgw_attachments.attachments }}"
+  loop: "{{ _evpn_aws_infra_tgw_attachments.attachments | default([]) }}"
   loop_control:
     label: "{{ item.transit_gateway_attachment_id }}"
-  when: _evpn_aws_infra_tgw_attachments.attachments | length > 0
+  when: _evpn_aws_infra_tgw_attachments.attachments | default([]) | length > 0
 
-- name: Find Transit Gateways
-  amazon.aws.ec2_transit_gateway_info:
-    region: "{{ evpn_aws_region }}"
-    filters:
-      "tag:Project": "{{ evpn_aws_project_name }}"
-  register: _evpn_aws_infra_tgws
+# Explicit TGW route tables (the WireGuard topology creates one) must not
+# outlive their TGW: AWS does not reliably cascade their deletion. Scoped by
+# tag — a service-created default table carries none and is deleted with the
+# TGW — and the attachment deletions above have cleared their associations.
+# amazon.aws has no TGW route-table module, so use the CLI to look them up.
+- name: Find project TGW route tables
+  ansible.builtin.command:
+    argv:
+      - aws
+      - ec2
+      - describe-transit-gateway-route-tables
+      - --region
+      - "{{ evpn_aws_region }}"
+      - --filters
+      - "Name=tag:Project,Values={{ evpn_aws_project_name }}"
+      - --query
+      - "TransitGatewayRouteTables[?State!='deleted'].TransitGatewayRouteTableId"
+      - --output
+      - json
+  register: _evpn_aws_infra_tgw_rts
+  changed_when: false
+
+# amazon.aws has no TGW route-table module, so use the CLI to delete them.
+- name: Delete project TGW route tables
+  ansible.builtin.command:
+    argv:
+      - aws
+      - ec2
+      - delete-transit-gateway-route-table
+      - --region
+      - "{{ evpn_aws_region }}"
+      - --transit-gateway-route-table-id
+      - "{{ item }}"
+  register: _evpn_aws_infra_tgw_rt_delete
+  # Retry while an association is still settling out; fail at once on other errors.
+  until: >-
+    _evpn_aws_infra_tgw_rt_delete.rc == 0
+    or ('IncorrectState' not in _evpn_aws_infra_tgw_rt_delete.stderr
+        and 'RequestLimitExceeded' not in _evpn_aws_infra_tgw_rt_delete.stderr)
+  retries: 30
+  delay: 10
+  changed_when: true
+  loop: "{{ _evpn_aws_infra_tgw_rts.stdout | from_json }}"
 
 - name: Delete Transit Gateways
   amazon.aws.ec2_transit_gateway:
@@ -97,6 +245,28 @@
   loop_control:
     label: "{{ item.id }}"
   when: _evpn_aws_infra_subnets.subnets | length > 0
+
+# Explicit VPC route tables must be deleted before their VPC (DeleteVpc fails
+# with a dependency violation otherwise). Scoped by tag: the service-created
+# main tables carry no Project tag and are deleted with their VPC.
+- name: Find project route tables
+  amazon.aws.ec2_vpc_route_table_info:
+    region: "{{ evpn_aws_region }}"
+    filters:
+      "tag:Project": "{{ evpn_aws_project_name }}"
+  register: _evpn_aws_infra_route_tables
+
+- name: Delete project route tables
+  amazon.aws.ec2_vpc_route_table:
+    lookup: id
+    route_table_id: "{{ item.route_table_id }}"
+    vpc_id: "{{ item.vpc_id }}"
+    state: absent
+    region: "{{ evpn_aws_region }}"
+  loop: "{{ _evpn_aws_infra_route_tables.route_tables }}"
+  loop_control:
+    label: "{{ item.route_table_id }}"
+  when: _evpn_aws_infra_route_tables.route_tables | length > 0
 
 - name: Find IGWs
   amazon.aws.ec2_vpc_igw_info:

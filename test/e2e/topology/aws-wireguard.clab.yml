@@ -1,0 +1,42 @@
+---
+# Live-AWS WireGuard e2e: only the on-premises appliance is a local node. The
+# relay, its public WireGuard endpoint, the transit gateway and the workload
+# VPC are real AWS resources the scenario's provision_aws run creates; the
+# emulated fabric's relay/tgw/workload nodes have no counterparts here.
+#
+# Subnets:
+#   mgmt    172.20.20.0/24  SSH, and the appliance's NAT'd egress toward the
+#                           relay's public WireGuard endpoint.
+#   overlay 10.44.44.0/24   WireGuard tunnel on wg0 (appliance 10.44.44.1,
+#                           relay 10.44.44.2) — the only overlay configured
+#                           locally; the infra (10.100.0.0/16) and workload
+#                           (10.200.0.0/16) VPCs live in AWS.
+#
+# The appliance initiates the tunnel outward and keeps the NAT mapping alive
+# (PersistentKeepalive), so the lab host needs no public inbound
+# reachability from AWS.
+#
+# The node runs the appliance's systemd container image (the same defaults as
+# the emulated topology: privileged linux-kind + host cgroup namespace +
+# tmpfs), with the per-run ephemeral public key (EGA_SSH_PUBKEY) bound into
+# root's authorized_keys.
+name: ega-aws-wireguard
+
+mgmt:
+  network: clab
+  ipv4-subnet: 172.20.20.0/24
+
+topology:
+  defaults:
+    kind: linux
+    image: ${EGA_NODE_IMAGE}
+    cgroupns-mode: host
+    tmpfs:
+      /run: rw,nosuid,nodev
+      /run/lock: rw,nosuid,nodev,noexec
+      /tmp: rw,nosuid,nodev
+    binds:
+      - ${EGA_SSH_PUBKEY}:/root/.ssh/authorized_keys:ro
+  nodes:
+    appliance:
+      mgmt-ipv4: 172.20.20.11

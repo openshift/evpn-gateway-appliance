@@ -1,0 +1,53 @@
+---
+# emulated_payload entry point for the live-AWS e2e: the stock CentOS relay has
+# none of the appliance image's payload, but the production roles expect
+# exactly one piece of it — the FRR runtime:
+#   * evpn_frr starts frr-container.service and waits for
+#     `podman exec frr vtysh -d bgpd -c "show bgp summary json"`;
+#   * the relay health checks exec into the same container.
+# This entry point installs a unit mirroring image/rhel10/frr-container.service
+# — minus the embedded-payload dependency, replaced by a pre-pulled
+# frr:embedded tag — and pulls the appliance's own FRR image. Everything is
+# instance-local and dies with the instance: no AWS resources are created and
+# no production role changes.
+- name: Require the FRR image input
+  ansible.builtin.assert:
+    that: evpn_aws_emulated_frr_image | length > 0
+    fail_msg: >-
+      Set evpn_aws_emulated_frr_image to a publicly pullable FRR image — ideally
+      the appliance's own (the FRR_IMAGE ref it was built with) so the relay
+      runs the same FRR.
+
+- name: Install podman
+  # evpn_cloud_infra also installs it at deploy time; emulated_payload runs first
+  # and needs the storage for the pull. Skipped on image-based hosts the same
+  # way the production role skips it (bootc images carry podman already).
+  ansible.builtin.dnf:
+    name: podman
+    state: present
+  when: ansible_facts.pkg_mgr in ['dnf', 'dnf5', 'yum']
+
+- name: Pull the appliance's FRR image
+  ansible.builtin.command:
+    argv: [podman, pull, "{{ evpn_aws_emulated_frr_image }}"]
+  changed_when: true
+
+- name: Tag the FRR image as frr:embedded
+  # The appliance unit's image reference (frr:embedded) stays identical, so
+  # the unit below matches the image's runtime contract exactly.
+  ansible.builtin.command:
+    argv: [podman, tag, "{{ evpn_aws_emulated_frr_image }}", "frr:embedded"]
+  changed_when: true
+
+- name: Install the FRR container unit
+  ansible.builtin.template:
+    src: frr-container.service.j2
+    dest: /etc/systemd/system/frr-container.service
+    mode: "0644"
+
+- name: Reload systemd
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+# evpn_frr seeds /etc/frr/frr.conf — the unit's ConditionPathExists gate —
+# before it starts the service, so this entry point installs the unit only.

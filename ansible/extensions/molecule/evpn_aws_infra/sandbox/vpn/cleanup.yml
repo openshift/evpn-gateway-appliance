@@ -1,0 +1,154 @@
+---
+# Molecule's cleanup phase: the lane finalizer, run on BOTH the success path
+# (sequence: ... verify -> cleanup -> destroy) and molecule's failure path (a
+# failed converge/verify triggers cleanup+destroy while the run state is
+# still readable). Tearing the project down through the real teardown
+# playbook and re-asserting emptiness catches leaked resources a case
+# failure would otherwise hide; the failure's own exit status is preserved
+# by molecule, and destroy (the record-keeping phase) runs after this phase
+# either way.
+#
+# When there is nothing to finalize — a run whose create never recorded its
+# state — the phase stops cleanly instead of failing.
+- name: Finalize the VPN sandbox run
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    _ega_collection: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/ega-collection"
+  environment:
+    ANSIBLE_ROLES_PATH: "{{ _ega_collection }}/roles"
+    ANSIBLE_NOCOLOR: "1"
+  tasks:
+    - name: Check for a recorded sandbox run
+      ansible.builtin.stat:
+        path: "{{ _ega_state_file }}"
+      register: _ega_state_exists
+
+    - name: Nothing to finalize without a recorded run
+      # A create that never wrote state provisioned nothing; its projects
+      # cannot be guessed, so there is nothing to tear down here (the
+      # archived records of earlier runs stay untouched).
+      when: not _ega_state_exists.stat.exists
+      ansible.builtin.meta: end_host
+
+    - name: Copy the collection for the teardown runs
+      # Converge already made this scratch copy; re-copy so cleanup also works
+      # after a converge that failed before reaching it.
+      ansible.builtin.command:
+        argv:
+          - cp
+          - -a
+          - "{{ playbook_dir }}/../../../../../."
+          - "{{ _ega_collection }}"
+      changed_when: false
+
+    - name: Tear the VPN project down
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ playbook_dir }}/../inventory-teardown.yml"
+          - "{{ _ega_collection }}/playbooks/teardown_aws.yml"
+          - -e
+          - >-
+            evpn_aws_project_name={{ _ega_vpn_project }} evpn_aws_region={{ _ega_region }}
+            evpn_aws_ssh_key_name={{ _ega_key_name }}
+      register: _ega_vpn_teardown
+      changed_when: false
+      failed_when: false
+
+    - name: Delete the sandbox key pair
+      # The scenario created it; remove it with the rest of the run's state.
+      # Best-effort here so a failure cannot mask the teardown result below,
+      # and it runs before the teardown assert so it cannot be skipped by it.
+      ansible.builtin.command:
+        argv:
+          - aws
+          - ec2
+          - delete-key-pair
+          - --region
+          - "{{ _ega_region }}"
+          - --key-name
+          - "{{ _ega_key_name }}"
+      failed_when: false
+      changed_when: true
+
+    - name: Require the teardown to have run clean
+      ansible.builtin.assert:
+        that: _ega_vpn_teardown.rc == 0
+        fail_msg: >-
+          Cleanup teardown failed (rc {{ _ega_vpn_teardown.rc }}) — the account still holds
+          project resources; the run record at {{ _ega_state_file }} names them.
+
+    # The stack-deletion belt: the role's teardown already deletes the
+    # project's stack — with everything it owns — and this catches whatever a
+    # failed or skipped teardown left, so the run cannot leak a stack.
+    - name: Read the project's remaining stacks
+      # Best-effort: a failed lookup (throttling, credentials) must not abort
+      # the belt here — the wait and the assert below report it.
+      ansible.builtin.command:
+        argv:
+          - aws
+          - cloudformation
+          - describe-stacks
+          - --region
+          - "{{ _ega_region }}"
+          - --query
+          - "Stacks[?Tags[?Key==`Project` && Value==`{{ _ega_vpn_project }}`]].{Name:StackName,Status:StackStatus}"
+          - --output
+          - json
+      register: _ega_leftover_stacks
+      changed_when: false
+      failed_when: false
+
+    - name: Delete the project's remaining stacks
+      when: _ega_leftover_stacks.rc == 0
+      ansible.builtin.command:
+        argv:
+          - aws
+          - cloudformation
+          - delete-stack
+          - --region
+          - "{{ _ega_region }}"
+          - --stack-name
+          - "{{ item.Name }}"
+      loop: >-
+        {{ _ega_leftover_stacks.stdout | from_json
+           | rejectattr('Status', 'in', ['DELETE_IN_PROGRESS', 'DELETE_COMPLETE']) | list }}
+      register: _ega_stack_belt_delete
+      failed_when: false
+      changed_when: true
+
+    - name: Wait for the project's stacks to disappear
+      ansible.builtin.command:
+        argv:
+          - aws
+          - cloudformation
+          - describe-stacks
+          - --region
+          - "{{ _ega_region }}"
+          - --query
+          - "Stacks[?Tags[?Key==`Project` && Value==`{{ _ega_vpn_project }}`]].StackName"
+          - --output
+          - json
+      register: _ega_belt_state
+      # Short-circuit before from_json: a failed lookup (rc != 0) or empty
+      # output retries, instead of crashing the until loop with a filter error.
+      until: _ega_belt_state.rc == 0 and _ega_belt_state.stdout and _ega_belt_state.stdout | from_json | length == 0
+      retries: 20
+      delay: 15
+      failed_when: false
+      changed_when: false
+
+    - name: Require no project stack to remain
+      ansible.builtin.assert:
+        that: _ega_belt_state.rc == 0 and _ega_belt_state.stdout and _ega_belt_state.stdout | from_json | length == 0
+        fail_msg: >-
+          A project stack survived the scenario's cleanup, or the stack lookup itself failed
+          (rc {{ _ega_belt_state.rc }}): {{ _ega_belt_state.stderr | default('') | trim }}.
+
+    - name: Assert the VPN project is empty
+      vars:
+        _ega_project: "{{ _ega_vpn_project }}"
+      ansible.builtin.include_tasks: ../assert-empty.yml

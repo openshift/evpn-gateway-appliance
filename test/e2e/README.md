@@ -30,7 +30,11 @@ order. Set `EGA_SCENARIOS` to comma-separated names to select scenarios and thei
 sudo EGA_SCENARIOS=emulated test/e2e/run.sh
 ```
 
-Each scenario defines its topology, inventory and ordered playbook sequence. Scenarios
+Each scenario defines its topology, inventory and ordered playbook sequence. A scenario
+may additionally declare its trailing destroy-phase (teardown) playbooks with
+`EGA_DESTROY_PLAYBOOKS_N`: `deploy` stops before them, and `destroy` runs exactly them
+before the lab teardown, using the deploy run's staged inventory (which carries
+their `group_vars`). Scenarios
 run sequentially with separate work/artifact subdirectories and containerlab names
 (`ega-<scenario>`). A failed scenario is cleaned up in `full` mode; later scenarios still
 run, and the lane fails if any scenario fails. Both runners forward `EGA_SCENARIOS` and
@@ -108,6 +112,67 @@ the relay's link and waits for its EVPN prefixes to return before the next outag
 checks described above. The separate `kind` scenario remains the single-appliance
 WireGuard baseline with a real workload.
 
+## AWS sandbox e2e (aws-wireguard)
+
+The `aws-wireguard` scenario is the emulated fabric's real-AWS counterpart: only the
+on-prem appliance is a local clab node; the relay (WireGuard endpoint + EVPN route
+relay), the transit gateway and the workload VPC are real, **billed** AWS resources
+provisioned by the collection's own `provision_aws`. It closes the gap the sandbox
+Molecule scenarios deliberately leave open: there, the tunnels stay DOWN because the
+peer is absent — here the appliance actually handshakes out to the relay
+(spoke-initiated, so the lab host needs no inbound reachability from AWS), BGP EVPN
+runs over the real WAN path, and the health check's loss/RTT baseline crosses the real
+transit gateway to a workload instance.
+
+It runs like any other scenario, selected by name:
+
+```bash
+sudo EGA_SCENARIOS=aws-wireguard \
+  EGA_AWS_IMPORT=1 \
+  test/e2e/run_e2e.sh    # plus the exported AWS_* context and FRR/NODE_EXPORTER images
+```
+
+- The no-selector default run skips it (hardcoded exclusion, like the molecule lane's
+  sandbox scenarios). The `AWS_*` credential context reaches the playbooks only under
+  `EGA_AWS_IMPORT`; without it the AWS playbooks fail on missing credentials like any
+  playbook.
+- The scenario is stateless: the project and key-pair names are fixed in its
+  `group_vars` (`ega-e2e-wg` / `ega-e2e-key`), and the first test play
+  (`provision_aws_key.yml`) imports the lane's ephemeral key — the same one the clab
+  appliance gets — as the run's EC2 key pair, so one key logs into everything. A
+  leftover project from a crashed run blocks re-provisioning (the role refuses while
+  the project exists) until it is torn down; the project tag is what to clean up by.
+- **Teardown** is the scenario's declared destroy phase (`EGA_DESTROY_PLAYBOOKS_N=2`):
+  a `full` run tears the AWS side down on success, `deploy` stops before it, and
+  `EGA_STAGE=destroy` runs exactly it before the lab teardown. The workload goes first —
+  its ENIs sit in the stack's subnets — then the stack and the key pair. Only a *failed*
+  run leaves the AWS side up, for the same two playbooks by hand
+  (`network.evpn_gateway_test.teardown_aws`, then
+  `network.evpn_gateway.teardown_aws`).
+- Billing ≈ two `t3.small` instances, a NAT gateway with its EIP, the workload SSH EIP
+  and TGW hours for the run's duration. The admin plane (SSH and the relay's
+  WireGuard port) is open to `0.0.0.0/0` — the role's sanctioned mode for disposable
+  labs, the same ingress the sandbox scenarios use.
+- Both cloud hosts are stock CentOS Stream 10 instances, which lack the appliance
+  image's FRR runtime, so `evpn_aws_emulated`'s `emulated_payload` entry point installs
+  a unit mirroring the appliance's `frr-container.service` and pulls an FRR image
+  (`evpn_aws_emulated_frr_image` in the scenario's `group_vars` — publicly pullable,
+  and ideally the appliance's own `FRR_IMAGE` ref) tagged `frr:embedded` before the
+  product deploy runs — the production roles run unchanged.
+- The workload instance (the role's default entry point, EGALab-tagged) runs the
+  standalone VTEP, same as the emulated scenario: `emulated_payload` gives it the FRR
+  runtime, then `deploy_workload` configures the VTEP on it. With
+  `evpn_health_check_workload` on, the health checks assert the full fabric:
+  remote VTEPs per VNI, BGP EVPN to the workload, and the loss/RTT baseline
+  through the real TGW.
+- The `aws_vpn` transport variant is deliberately not attempted here: AWS initiates
+  toward the customer gateway and validates it as publicly routable, so that scenario
+  additionally needs the lab host reachable from AWS.
+- Lane wiring this scenario relies on (generic, all scenarios): the staged inventory
+  is passed as a *directory* so the generated `aws.generated.yml` and
+  `workload.generated.yml` compose with the committed `hosts.yml`, and SSH identity
+  is inventory-driven (each host's `ansible_user`, one lane key).
+
 ```bash
 sudo EGA_SCENARIOS=multihoming test/e2e/run.sh
 ```
@@ -129,11 +194,13 @@ test/
       kind.clab.yml       single-appliance WireGuard with a kind workload
       multihoming.clab.yml multihomed appliances and dual relays with a kind workload
       ipsec.clab.yml      the IPsec variant (TGW as the AWS VPN endpoint)
+      aws-wireguard.clab.yml the live-AWS variant (appliance only; relay/TGW/workload are real AWS)
     inventory/
       emulated/           e2e Ansible inventory + group_vars for the emulated fabric
       kind/               inventory for the single-appliance kind scenario
       multihoming/        inventory for the combined HA scenario
       ipsec/              multihoming pair over IPsec, with its own stretches and VPN host_vars
+      aws-wireguard/      live-AWS variant: the appliance host + generated relay/workload inventory sources
     scenarios/            *.env definitions: topology, inventory, ordered playbooks
     kind/                 kind scenario assets: cluster config, setup-cluster.sh, manifests
     ee/                   execution-environment definition + build.sh (make ee-image)
@@ -194,16 +261,18 @@ of its own and builds nothing. `run_remote.sh` is what builds and stages those i
   `scenarios/*.env` definitions. A single name is supported through the same interface.
 - `EGA_STAGE` — `full` (deploy + validate + tear down), `deploy` (same but leave the lab up
   for inspection), or `destroy` (tear down a lab left up by `deploy`). Default `full`.
+  `deploy` also leaves the work dir on the target — the ephemeral SSH key and the staged
+  inventory needed to reach the left-up lab — while `full` and `destroy` wipe it with the
+  rest of the scratch.
   `deploy` and `destroy` require `EGA_SCENARIOS` to name exactly one scenario explicitly,
   even if discovery would find only one definition. Other combinations fail before any lab changes.
 - `EGA_E2E_SRC` — bind a repo checkout over the image's baked `/src` for live dev (default
   unset → use the baked `/src`; the image is the artifact under test in CI).
 - `EGA_RUNTIME_SOCK` — host podman socket (default `/run/podman/podman.sock`).
-
 `EGA_E2E_IMAGE`, `EGA_NODE_IMAGE` and `EGA_EE_IMAGE` default to the tags `make` stamps on
 locally-built images (`make ci-image` / `ee-image` / `nested-ci-appliance-image`), so once
-you've built them locally you can run `run.sh` without setting any of those three. CI, where the
-images are registry pullspecs/digests, sets them explicitly.
+you've built them locally you can run `run.sh` without setting any of those three. CI, where
+the images are registry pullspecs/digests, sets them explicitly.
 
 ### Usage
 
@@ -265,8 +334,9 @@ the appliance's), AWS telemetry, NAT-T, rekey or maintenance behavior, ECMP or r
 limits, and its Libreswan responder (`uniqueids=no`) can keep an older Child SA until it expires (an hour)
 after a tunnel is replaced or torn down. It ends with the product teardown and a check that the appliance's
 XFRM policies, states and interfaces are gone, that a rerun retries a failed removal with Libreswan stopped, and
-that the removal leaves if_id 1 alone without the role's configuration. `EGA_STAGE=deploy` skips `*.teardown` and `*.teardown_check`
-playbooks so the lab stays deployed for inspection.
+that the removal leaves if_id 1 alone without the role's configuration. The two teardown playbooks are the
+scenario's declared destroy phase (`EGA_DESTROY_PLAYBOOKS_N=2`): `EGA_STAGE=deploy` stops before them so the
+lab stays deployed for inspection.
 
 ## run_remote.sh — remote target (or local, no target)
 
@@ -358,7 +428,32 @@ test/e2e/run_molecule.sh
 Scenarios live under `ansible/extensions/molecule/` (see the Layout above). Set `EGA_SCENARIOS`
 to one nested path or a comma-separated list, for example
 `EGA_SCENARIOS=evpn_onprem_appliance/nm_networking/default,evpn_onprem_appliance/nm_networking/modify`.
-Unset or empty runs all scenarios. The Molecule lane does not use `EGA_STAGE`.
+Unset or empty runs all scenarios except the AWS sandbox ones, which run only when explicitly
+named (see the AWS section below). The Molecule lane does not use `EGA_STAGE`.
+
+### AWS sandbox scenarios (`evpn_aws_infra/sandbox/*`)
+
+Controller-only AWS lifecycle lane against live AWS with the tester's own credentials — no
+appliance container, a platform only in the Molecule bookkeeping sense (see the scenarios'
+README for the run model). Three sibling scenarios — `wireguard`, `vpn` and `fault` — each a
+full Molecule scenario with its own per-run state, so a lane run selects exactly the cases it
+needs: narrow to one or a comma-separated list, for example
+`EGA_SCENARIOS=evpn_aws_infra/sandbox/vpn,evpn_aws_infra/sandbox/fault`.
+
+```bash
+# credentials as env vars, e.g. from `aws configure export-credentials --format env`:
+export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... AWS_SESSION_TOKEN=... AWS_REGION=eu-west-3
+EGA_AWS_IMPORT=1 \
+EGA_SCENARIOS=evpn_aws_infra/sandbox/wireguard FRR_IMAGE=<frr> NODE_EXPORTER_IMAGE=<ne> \
+test/e2e/run_molecule.sh
+```
+
+The scenarios run only when explicitly named in `EGA_SCENARIOS` — a no-selector run excludes
+them — and `EGA_AWS_IMPORT=1` is the explicit live-AWS opt-in: they refuse to run without it,
+and the same flag makes the lane carry every `AWS_*` variable in the environment (the tester's
+exported credential context) into the container; unset, nothing AWS-related travels. `cleanup` tears the project down through the real teardown
+playbook and asserts emptiness on the success path and after a failed case (molecule runs
+cleanup+destroy on failure); `destroy` keeps the run record.
 
 The `deploy/teardown` scenario deploys the on-prem appliance and relay, then
 invokes the shipped teardown playbook twice. An inventory-only workload peer

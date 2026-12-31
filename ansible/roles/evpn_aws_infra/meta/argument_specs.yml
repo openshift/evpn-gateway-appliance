@@ -1,11 +1,20 @@
 ---
 argument_specs:
   main:
-    short_description: Provision AWS infrastructure (2 VPCs, transit gateway, 2 EC2 routers, security groups).
+    short_description: Provision AWS infrastructure for one cloud appliance as one CloudFormation stack.
     description:
-      - Provisions the infra and workload VPCs, the transit gateway, the EC2 routers and their security groups.
-      - For IPsec, it also creates a Site-to-Site VPN per on-premises appliance; AWS generates the tunnel preshared keys, and tasks_from vpn_handoff reads them.
-      - Appliance BGP addresses, customer gateway inputs and tunnel records are read from the onprem hosts' inventory variables.
+      - >-
+        Renders one CloudFormation stack per project from the validated inputs and
+        creates it; the stack owns the infra and workload VPCs, the transit gateway,
+        the EC2 cloud appliance, its security group and all routes.
+      - >-
+        For IPsec, the stack also creates a Site-to-Site VPN per on-premises
+        appliance; AWS generates the tunnel preshared keys, and tasks_from
+        vpn_handoff reads them.
+      - >-
+        Provisioning is create-only: it refuses when a project stack already
+        exists. Appliance BGP addresses, customer gateway inputs and tunnel records
+        are read from the onprem hosts' inventory variables.
     options: &role_options
       evpn_aws_region:
         type: str
@@ -15,6 +24,13 @@ argument_specs:
         type: str
         default: evpn-poc
         description: Resource-name prefix and project tag identifying the created resources.
+      evpn_work_path:
+        type: str
+        default: ''
+        description: >-
+          Existing directory the generated inventory (aws.generated.yml) is
+          written to. Defaults to the directory inventory source only if
+          exactly one source was provided.
       evpn_aws_infra_vpc_cidr:
         type: str
         default: 10.100.0.0/16
@@ -22,23 +38,38 @@ argument_specs:
       evpn_aws_workload_vpc_cidr:
         type: str
         default: 10.200.0.0/16
-        description: CIDR block for the workload VPC. Defaults to the shared `evpn_aws_workload_vpc_cidr`.
+        description: IPv4 CIDR block between /16 and /26. The private and public subnets each use one quarter of this block.
       evpn_aws_instance_type:
         type: str
         default: t3.small
-        description: EC2 instance type for the infra and workload routers.
+        description: EC2 instance type for the cloud appliance.
       evpn_aws_ssh_key_name:
         type: str
         default: bgp-poc
         description: Name of an EC2 key pair for SSH access; must already exist in the target AWS account and region.
+      evpn_aws_infra_stack_retain:
+        type: bool
+        default: false
+        description: >-
+          CloudFormation stack lifecycle. The stack name is always derived from the project
+          name. True: the stack is kept as the lifecycle owner — teardown_aws.yml deletes it,
+          and reprovisioning refuses while it exists. False (default): the stack is only a
+          provisioning engine — after a successful create its resources are marked
+          DeletionPolicy: Retain and the stack is deleted, leaving tag-swept resources (the
+          pre-CloudFormation operator model; teardown sweeps them).
       evpn_aws_ami:
         type: str
         default: ""
-        description: AMI ID for the routers. If left empty, the latest CentOS Stream 10 x86_64 AMI published by the CentOS project is looked up automatically.
-      evpn_aws_admin_cidr:
-        type: str
-        default: ""
-        description: CIDR allowed inbound for SSH and WireGuard admin access. Required unless evpn_aws_allow_open_admin_cidr is set.
+        description: >-
+          AMI ID for the cloud appliance. If left empty, the latest CentOS Stream 10 x86_64 AMI
+          published by the CentOS project is looked up automatically.
+      evpn_aws_admin_cidrs:
+        type: list
+        elements: str
+        default: []
+        description:
+          - List of IPv4 source CIDRs allowed inbound for SSH and, when enabled, WireGuard.
+          - Required unless evpn_aws_allow_open_admin_cidr is set.
       evpn_aws_allow_open_admin_cidr:
         type: bool
         default: false
@@ -55,6 +86,14 @@ argument_specs:
         type: str
         choices: [safe, unsafe]
         description: Intended underlay MTU regime; implementation remains pending.
+      evpn_aws_vpn_status_retries:
+        type: int
+        default: 30
+        description: Poll attempts for the vpn_status entry point's tunnel-UP wait. Lower it only in test lanes where DOWN is the expected outcome.
+      evpn_aws_vpn_status_delay:
+        type: int
+        default: 10
+        description: Seconds between the vpn_status entry point's tunnel-UP polls.
   validate:
     short_description: Validate AWS provisioning inputs without changing hosts or AWS
     description:

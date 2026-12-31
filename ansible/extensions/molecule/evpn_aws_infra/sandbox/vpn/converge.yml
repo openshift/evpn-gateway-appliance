@@ -1,0 +1,390 @@
+---
+# The AWS VPN lifecycle case (see ../README.md): provision the
+# two-appliance pair with the stack kept as the lifecycle owner, read the
+# VPN connections and customer gateways back (names, tunnel inside CIDRs,
+# outside IPs, PSKs, pinned non-secret tunnel options, telemetry shape),
+# require the on-prem /32 routes to target the TGW, require a reprovision to
+# be refused before any mutation, run the vpn_handoff and vpn_status entry
+# points, tear the project down, then run the engine-mode subcycle — which
+# also reprovisions the same tunnel inside CIDRs, proving the same-CIDR
+# create/delete cycle a full teardown allows.
+#
+# The child playbooks run against a scratch copy of the collection, so the
+# generated inventory and role facts never touch the checkout. Every AWS call
+# goes to live AWS through the tester's own credential chain, and the
+# appliance SSH readiness waits (tag ssh_wait) run for real: the admin CIDR
+# is open and the instances are real.
+
+- name: AWS VPN lifecycle case
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    _ega_collection: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/ega-collection"
+    _ega_inventory_dir: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/ega-inventory"
+    # Extra vars for every child playbook run: the state-derived project
+    # name, region, key pair, admin CIDR and AMI keep the runs
+    # self-sufficient (the role defaults the AMI through when unset). The
+    # stack mode rides along per invocation: the main cycle sets
+    # evpn_aws_infra_stack_retain=true (the stack is kept as the lifecycle
+    # owner, and the teardowns delete it with everything it owns); the engine
+    # subcycle leaves it unset, exercising the role's default
+    # provisioning-engine mode (retain the resources, delete the stack) and
+    # the sweep teardown of the tag-swept remains.
+    _ega_vpn_vars: >-
+      evpn_aws_project_name={{ _ega_vpn_project }} evpn_aws_region={{ _ega_region }}
+      evpn_aws_ssh_key_name={{ _ega_key_name }} evpn_work_path={{ _ega_inventory_dir }}
+  environment:
+    ANSIBLE_ROLES_PATH: "{{ _ega_collection }}/roles"
+    ANSIBLE_NOCOLOR: "1"
+  tasks:
+    - name: Copy the collection for scratch provisioning writes
+      ansible.builtin.command:
+        argv:
+          - cp
+          - -a
+          - "{{ playbook_dir }}/../../../../../."
+          - "{{ _ega_collection }}"
+      changed_when: false
+
+    - name: Create the scratch inventory directory
+      ansible.builtin.file:
+        path: "{{ _ega_inventory_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Copy the scenario inventories for scratch provisioning writes
+      # Provisioning writes aws.generated.yml beside the first inventory
+      # source, so the child runs point at scratch copies: the generated
+      # inventory never touches the checkout, and every run starts clean.
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../{{ item }}"
+        dest: "{{ _ega_inventory_dir }}/{{ item }}"
+        mode: "0644"
+      loop:
+        - inventory-wireguard.yml
+        - inventory-ipsec.yml
+        - inventory-teardown.yml
+      changed_when: false
+
+    - name: Provision with AWS VPN
+      ansible.builtin.command:
+        argv: >-
+          {{ ['ansible-playbook', '-i', _ega_inventory_dir ~ '/inventory-ipsec.yml',
+             _ega_collection ~ '/playbooks/provision_aws.yml']
+             + ['-e', _ega_vpn_vars ~ ' evpn_aws_ami=' ~ _ega_ami_id
+                ~ ' evpn_aws_infra_stack_retain=true']
+             + ['-e', '{"evpn_aws_admin_cidrs":["' ~ _ega_admin_cidr ~ '"]}'] }}
+      register: _ega_vpn_provision
+      changed_when: false
+      failed_when: false
+
+    - name: Require AWS VPN provisioning to succeed
+      ansible.builtin.assert:
+        that: _ega_vpn_provision.rc == 0
+        fail_msg: >-
+          AWS VPN provisioning failed (rc {{ _ega_vpn_provision.rc }}):
+          {{ (_ega_vpn_provision.stdout_lines | default([]))[-20:] | join('\n') }}
+          --- stderr ---
+          {{ (_ega_vpn_provision.stderr_lines | default([]))[-20:] | join('\n') }}
+
+    - name: Read the project's VPN connections
+      amazon.aws.ec2_vpc_vpn_info:
+        region: "{{ _ega_region }}"
+        filters:
+          "tag:Project": "{{ _ega_vpn_project }}"
+          "tag:Name": "{{ _ega_vpn_project }}-vpn-*"
+          state: available
+      register: _ega_vpn_vpns
+      no_log: true
+
+    - name: Read the project's customer gateways
+      ansible.builtin.command:
+        argv:
+          - aws
+          - ec2
+          - describe-customer-gateways
+          - --region
+          - "{{ _ega_region }}"
+          - --filters
+          - Name=tag:Project,Values={{ _ega_vpn_project }}
+          - --query
+          - CustomerGateways
+          - --output
+          - json
+      changed_when: false
+      register: _ega_vpn_cgws
+
+    - name: Require the provisioned VPN connections
+      vars:
+        _ega_vpns: "{{ _ega_vpn_vpns.vpn_connections }}"
+        _ega_a: "{{ _ega_vpns | selectattr('tags.Name', 'equalto', _ega_vpn_project ~ '-vpn-52.95.100.10') | first }}" # public-safe: ok
+        _ega_b: "{{ _ega_vpns | selectattr('tags.Name', 'equalto', _ega_vpn_project ~ '-vpn-52.95.100.11') | first }}" # public-safe: ok
+        _ega_cgw_a: ['52.95.100.10']  # public-safe: ok
+        _ega_cgw_b: ['52.95.100.11']  # public-safe: ok
+      ansible.builtin.assert:
+        that:
+          - _ega_vpns | length == 2
+          - _ega_a.options.tunnel_options | map(attribute='tunnel_inside_cidr') | sort == ['169.254.20.0/30', '169.254.20.4/30']
+          - _ega_b.options.tunnel_options | map(attribute='tunnel_inside_cidr') | sort == ['169.254.21.0/30', '169.254.21.4/30']
+          - _ega_a.options.tunnel_options | map(attribute='outside_ip_address') | select('match', '^[0-9.]+$') | list | length == 2
+          - _ega_a.options.tunnel_options | map(attribute='pre_shared_key') | select('string') | list | length == 2
+          - _ega_a.options.tunnel_options | selectattr('ike_versions', 'defined') | list | length == 2
+          - >-
+            _ega_vpn_cgws.stdout | from_json | selectattr('BgpAsn', 'equalto', '65044')
+            | map(attribute='IpAddress') | list == _ega_cgw_a
+          - >-
+            _ega_vpn_cgws.stdout | from_json | selectattr('BgpAsn', 'equalto', '65045')
+            | map(attribute='IpAddress') | list == _ega_cgw_b
+          - _ega_a.vgw_telemetry | length == 2
+        fail_msg: The provisioned VPN connections do not match the requested tunnels, gateways or telemetry shape.
+
+    - name: Require the pinned non-secret tunnel options on one connection
+      vars:
+        _ega_tunnel: "{{ (_ega_vpn_vpns.vpn_connections | first).options.tunnel_options | first }}"
+        _ega_pinned:
+          ike_versions: [{"value": "ikev2"}]
+          phase1_encryption_algorithms: [{"value": "AES256-GCM-16"}]
+          phase1_integrity_algorithms: [{"value": "SHA2-256"}]
+          phase1_dh_group_numbers: [{"value": 14}]
+          phase2_encryption_algorithms: [{"value": "AES256-GCM-16"}]
+          phase2_integrity_algorithms: [{"value": "SHA2-256"}]
+          phase2_dh_group_numbers: [{"value": 14}]
+          phase1_lifetime_seconds: 28800
+          phase2_lifetime_seconds: 3600
+          rekey_margin_time_seconds: 270
+          rekey_fuzz_percentage: 100
+          dpd_timeout_seconds: 40
+          dpd_timeout_action: clear
+          startup_action: add
+      ansible.builtin.assert:
+        that: _ega_tunnel | dict2items | selectattr('key', 'in', _ega_pinned) | items2dict == _ega_pinned
+        fail_msg: The VPN connection does not carry the pinned tunnel options.
+
+    - name: Read the VPN project's VPCs
+      amazon.aws.ec2_vpc_net_info:
+        region: "{{ _ega_region }}"
+        filters:
+          "tag:Project": "{{ _ega_vpn_project }}"
+      register: _ega_vpn_vpcs
+
+    - name: Read the VPN project's subnets
+      amazon.aws.ec2_vpc_subnet_info:
+        region: "{{ _ega_region }}"
+        filters:
+          "tag:Project": "{{ _ega_vpn_project }}"
+      register: _ega_vpn_subnets
+
+    - name: Find the route table serving the Infra subnet
+      ansible.builtin.include_tasks: ../serving-route-table.yml
+      vars:
+        _ega_rt_vpc_id: "{{ _ega_vpn_vpcs.vpcs | selectattr('cidr_block', 'equalto', '10.100.0.0/16') | map(attribute='id') | first }}"
+        _ega_rt_subnet_id: "{{ _ega_vpn_subnets.subnets | selectattr('vpc_id', 'equalto', _ega_rt_vpc_id) | map(attribute='id') | first }}"
+
+    - name: Set the Infra route-table facts
+      ansible.builtin.set_fact:
+        _ega_vpn_infra_routes: >-
+          {{ _ega_rt_lookup.route_tables | selectattr('route_table_id', 'equalto', _ega_serving_rt_id)
+             | map(attribute='routes') | first }}
+
+    - name: Find the route table serving the Workload subnet
+      ansible.builtin.include_tasks: ../serving-route-table.yml
+      vars:
+        _ega_rt_vpc_id: "{{ _ega_vpn_vpcs.vpcs | selectattr('cidr_block', 'equalto', '10.200.0.0/16') | map(attribute='id') | first }}"
+        _ega_rt_subnet_id: "{{ _ega_vpn_subnets.subnets
+             | selectattr('tags.Name', 'equalto', _ega_vpn_project ~ '-workload-private')
+             | map(attribute='id') | first }}"
+
+    - name: Set the Workload route-table facts
+      ansible.builtin.set_fact:
+        _ega_vpn_workload_routes: >-
+          {{ _ega_rt_lookup.route_tables | selectattr('route_table_id', 'equalto', _ega_serving_rt_id)
+             | map(attribute='routes') | first }}
+
+    - name: Require the VPN transport's VPC routes
+      vars:
+        _ega_routes: "{{ _ega_vpn_infra_routes + _ega_vpn_workload_routes }}"
+      ansible.builtin.assert:
+        that:
+          - _ega_routes | selectattr('destination_cidr_block', 'equalto', '10.44.44.1/32')
+             | map(attribute='transit_gateway_id') | select('string') | list | length == 2
+          - _ega_routes | selectattr('destination_cidr_block', 'equalto', '10.44.45.1/32')
+             | map(attribute='transit_gateway_id') | select('string') | list | length == 2
+          - _ega_routes | selectattr('destination_cidr_block', 'match', '^10[.]44[.]') | selectattr('network_interface_id', 'string') | list | length == 0
+        fail_msg: The on-premises /32 routes must target the TGW in both route tables serving the subnets, with no ENI route.
+
+    - name: Reprovision the VPN project without teardown
+      ansible.builtin.command:
+        argv: >-
+          {{ ['ansible-playbook', '-i', _ega_inventory_dir ~ '/inventory-ipsec.yml',
+             _ega_collection ~ '/playbooks/provision_aws.yml']
+             + ['-e', _ega_vpn_vars ~ ' evpn_aws_ami=' ~ _ega_ami_id
+                ~ ' evpn_aws_infra_stack_retain=true']
+             + ['-e', '{"evpn_aws_admin_cidrs":["' ~ _ega_admin_cidr ~ '"]}'] }}
+      register: _ega_vpn_refuse
+      changed_when: false
+      failed_when: false
+
+    - name: Require reprovisioning to be refused before any mutation
+      ansible.builtin.assert:
+        that:
+          - _ega_vpn_refuse.rc != 0
+          - (_ega_vpn_refuse.stdout ~ _ega_vpn_refuse.stderr) is search('A project (VPN|VPC|stack) already exists')
+        fail_msg: Reprovisioning a provisioned project must be refused before creating anything.
+
+    - name: Run the VPN handoff entry point
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ _ega_inventory_dir }}/inventory-ipsec.yml"
+          - "{{ playbook_dir }}/../vpn-handoff.yml"
+          - -e
+          - "{{ _ega_vpn_vars }}"
+      register: _ega_handoff
+      changed_when: false
+      failed_when: false
+
+    - name: Require the handoff to succeed
+      ansible.builtin.assert:
+        that:
+          - _ega_handoff.rc == 0
+          - (_ega_handoff.stdout ~ _ega_handoff.stderr) is search('EGA-HANDOFF-OK')
+          - (_ega_handoff.stdout ~ _ega_handoff.stderr) is not search('(?i)preshared')
+        fail_msg: The vpn_handoff entry point did not produce a matching, secret-free handoff.
+
+    - name: Run the VPN status entry point expecting DOWN tunnels
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ _ega_inventory_dir }}/inventory-ipsec.yml"
+          - "{{ playbook_dir }}/../vpn-status.yml"
+          - -e
+          - "{{ _ega_vpn_vars }} evpn_aws_vpn_status_retries=2 evpn_aws_vpn_status_delay=1"
+      register: _ega_status
+      changed_when: false
+      failed_when: false
+
+    - name: Require the status check to report unhealthy tunnels
+      ansible.builtin.assert:
+        that:
+          - _ega_status.rc != 0
+          - (_ega_status.stdout ~ _ega_status.stderr) is search('must be UP')
+          - (_ega_status.stdout ~ _ega_status.stderr) is search('DOWN')
+        fail_msg: The vpn_status entry point must fail with the DOWN telemetry a peerless VPN reports.
+
+    - name: Tear the VPN project down
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ _ega_inventory_dir }}/inventory-ipsec.yml"
+          - "{{ _ega_collection }}/playbooks/teardown_aws.yml"
+          - -e
+          - "{{ _ega_vpn_vars }}"
+      register: _ega_vpn_teardown
+      changed_when: false
+      failed_when: false
+
+    - name: Require the VPN teardown to succeed
+      ansible.builtin.assert:
+        that: _ega_vpn_teardown.rc == 0
+        fail_msg: >-
+          VPN teardown failed (rc {{ _ega_vpn_teardown.rc }}):
+          {{ (_ega_vpn_teardown.stdout_lines | default([]))[-20:] | join('\n') }}
+          --- stderr ---
+          {{ (_ega_vpn_teardown.stderr_lines | default([]))[-20:] | join('\n') }}
+
+    - name: Assert the VPN project is empty
+      vars:
+        _ega_project: "{{ _ega_vpn_project }}"
+      ansible.builtin.include_tasks: ../assert-empty.yml
+
+    # ── Engine-mode subcycle ──────────────────
+    - name: Run the AWS VPN engine-mode subcycle
+      # Same shape as the WireGuard subcycle, and it also reprovisions the
+      # same tunnel inside CIDRs after a full teardown — proving the
+      # same-CIDR create/delete cycle a full teardown allows.
+      block:
+        - name: Reprovision with AWS VPN in engine mode
+          ansible.builtin.command:
+            argv: >-
+              {{ ['ansible-playbook', '-i', _ega_inventory_dir ~ '/inventory-ipsec.yml',
+                 _ega_collection ~ '/playbooks/provision_aws.yml']
+                 + ['-e', _ega_vpn_vars ~ ' evpn_aws_ami=' ~ _ega_ami_id]
+                 + ['-e', '{"evpn_aws_admin_cidrs":["' ~ _ega_admin_cidr ~ '"]}'] }}
+          register: _ega_vpn_engine_provision
+          changed_when: false
+          failed_when: false
+
+        - name: Require engine-mode provisioning to succeed
+          ansible.builtin.assert:
+            that: _ega_vpn_engine_provision.rc == 0
+            fail_msg: >-
+              Engine-mode provisioning failed (rc {{ _ega_vpn_engine_provision.rc }}):
+              {{ (_ega_vpn_engine_provision.stdout_lines | default([]))[-20:] | join('\n') }}
+              --- stderr ---
+              {{ (_ega_vpn_engine_provision.stderr_lines | default([]))[-20:] | join('\n') }}
+
+        - name: Read the project's stacks after engine-mode provisioning
+          ansible.builtin.command:
+            argv:
+              - aws
+              - cloudformation
+              - describe-stacks
+              - --region
+              - "{{ _ega_region }}"
+              - --query
+              - "Stacks[?Tags[?Key==`Project` && Value==`{{ _ega_vpn_project }}`]].StackName"
+              - --output
+              - json
+          changed_when: false
+          register: _ega_vpn_engine_stacks
+
+        - name: Read the project's VPN connections after engine-mode provisioning
+          amazon.aws.ec2_vpc_vpn_info:
+            region: "{{ _ega_region }}"
+            filters:
+              "tag:Project": "{{ _ega_vpn_project }}"
+              "tag:Name": "{{ _ega_vpn_project }}-vpn-*"
+              state: available
+          register: _ega_vpn_engine_vpns
+          no_log: true
+
+        - name: Require the stack gone and the VPNs retained
+          ansible.builtin.assert:
+            that:
+              - _ega_vpn_engine_stacks.stdout | from_json | length == 0
+              - _ega_vpn_engine_vpns.vpn_connections | length == 2
+            fail_msg: >-
+              Engine mode must leave no stack while keeping the project's VPN connections
+              (stacks: {{ _ega_vpn_engine_stacks.stdout | from_json | join(', ') }},
+              VPNs: {{ _ega_vpn_engine_vpns.vpn_connections | default([]) | length }}).
+
+        - name: Tear the tag-swept remains down
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - -i
+              - "{{ _ega_inventory_dir }}/inventory-ipsec.yml"
+              - "{{ _ega_collection }}/playbooks/teardown_aws.yml"
+              - -e
+              - "{{ _ega_vpn_vars }}"
+          register: _ega_vpn_engine_teardown
+          changed_when: false
+          failed_when: false
+
+        - name: Require the sweep teardown to succeed
+          ansible.builtin.assert:
+            that: _ega_vpn_engine_teardown.rc == 0
+            fail_msg: >-
+              Teardown of the tag-swept remains failed (rc {{ _ega_vpn_engine_teardown.rc }}):
+              {{ (_ega_vpn_engine_teardown.stdout_lines | default([]))[-20:] | join('\n') }}
+              --- stderr ---
+              {{ (_ega_vpn_engine_teardown.stderr_lines | default([]))[-20:] | join('\n') }}
+
+        - name: Assert the VPN project is empty after the subcycle
+          vars:
+            _ega_project: "{{ _ega_vpn_project }}"
+          ansible.builtin.include_tasks: ../assert-empty.yml

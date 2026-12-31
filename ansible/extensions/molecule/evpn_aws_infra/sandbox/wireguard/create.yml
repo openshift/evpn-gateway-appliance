@@ -1,0 +1,121 @@
+---
+# Molecule's create phase: there is no platform. The scenario owns everything
+# but the credentials, so create verifies the tester's AWS identity BEFORE
+# anything can write, derives the run's unique project names, and records
+# them with the region and key pair in the state file the later phases read
+# (an archive copy per run stays behind for manual cleanup after a hard
+# kill).
+- name: Start the wireguard AWS sandbox run
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    _ega_sandbox_region: "{{ lookup('ansible.builtin.env', 'AWS_REGION') | default(lookup('ansible.builtin.env', 'AWS_DEFAULT_REGION'), true) }}"
+    _ega_endpoint_override: "{{ lookup('ansible.builtin.env', 'AWS_ENDPOINT_URL') }}"
+  tasks:
+    - name: Require the explicit live-AWS opt-in
+      # This scenario provisions real, billed AWS resources with the tester's
+      # own credentials: it must never run implicitly. Without the explicit
+      # EGA_AWS_IMPORT opt-in the create phase refuses — a default
+      # `molecule test --all` fails loudly here instead of silently spending
+      # money — and through the molecule lane the same flag is what carries
+      # every exported AWS_* variable into the container.
+      ansible.builtin.assert:
+        that: _ega_import | length > 0
+        fail_msg: >-
+          Missing the EGA_AWS_IMPORT opt-in: this scenario runs against live AWS
+          only. Export a credential context and set EGA_AWS_IMPORT=1 — through the
+          molecule lane the same flag carries every AWS_* variable into the
+          container. See ../README.md.
+
+    - name: Require the work mount
+      ansible.builtin.assert:
+        that: _ega_work_dir | length > 0
+        fail_msg: create needs EGA_WORK_DIR (the lane's run.sh mounts and exports it; export it for a direct molecule run).
+
+    - name: Record the sandbox run
+      block:
+        - name: Require the sandbox inputs
+          # The scenario owns everything but the credentials: it creates its
+          # own key pair and lets the role default the AMI, so the only input
+          # is the region, which must come from the tester's own environment,
+          # and an endpoint override would silently redirect every call away
+          # from AWS, so reject it.
+          ansible.builtin.assert:
+            that:
+              - _ega_sandbox_region | length > 0
+              - _ega_endpoint_override | default('') | length == 0
+            fail_msg: >-
+              sandbox needs a region from AWS_REGION/AWS_DEFAULT_REGION and no
+              AWS_ENDPOINT_URL (the run must reach the real AWS endpoint).
+
+        - name: Verify the tester's AWS identity
+          # Identity is proven before any case can write or clean up, and the
+          # account is recorded with the run: the acknowledgment and any leak
+          # investigation name the account the resources went to. The result
+          # is censored (it carries the account ID), so the rescue names the
+          # common failure modes — an expired session token above all.
+          block:
+            - name: Verify the tester's AWS identity
+              ansible.builtin.command:
+                argv: [aws, sts, get-caller-identity, --output, json]
+              changed_when: false
+              register: _ega_identity
+              no_log: true
+          rescue:
+            - name: Report why the identity check failed
+              ansible.builtin.fail:
+                msg: >-
+                  {{ 'The AWS session token is expired: renew and re-export the
+                     credentials, then rerun the lane.'
+                     if ((ansible_failed_result.stderr | default('')) ~ (ansible_failed_result.stdout | default('')))
+                     is search('ExpiredToken|security token included in the request is expired')
+                     else 'The AWS identity check failed (detail hidden: the output carries the
+                     account ID). Check the exported credentials, their permissions and the
+                     region.' }}
+
+        - name: Generate the per-run identity
+          # A short unique suffix keeps the two projects' names (and any
+          # stack-name derivations from them) from colliding with earlier runs
+          # in the same account; the archive directory keeps the record after
+          # this state file is overwritten by the next run.
+          ansible.builtin.command:
+            argv: [python3, -c, "import uuid; print(uuid.uuid4().hex[:8])"]
+          changed_when: false
+          register: _ega_run_id
+
+        - name: Create the per-run state directories
+          # copy does not create parents, and nothing else has made the
+          # scenario's scratch dir yet; creating the per-run archive directory
+          # also brings the run dir itself into existence.
+          ansible.builtin.file:
+            path: "{{ _ega_run_dir }}/{{ _ega_run_id.stdout | trim }}"
+            state: directory
+            mode: "0755"
+
+        - name: Set the per-run state content
+          # A play fact, not task vars: both state copies below read it, and
+          # task vars are only visible to their own task.
+          vars:
+            _ega_account: "{{ (_ega_identity.stdout | from_json).Account }}"
+          ansible.builtin.set_fact:
+            _ega_state_content:
+              target: sandbox
+              run_id: "{{ _ega_run_id.stdout | trim }}"
+              account: "{{ _ega_account }}"
+              region: "{{ _ega_sandbox_region }}"
+              wg_project: "{{ 'ega-mol-wg-' ~ (_ega_run_id.stdout | trim) }}"
+              vpn_project: "{{ 'ega-mol-vpn-' ~ (_ega_run_id.stdout | trim) }}"
+              key_name: "{{ 'ega-mol-key-' ~ (_ega_run_id.stdout | trim) }}"
+
+        - name: Record the per-run state for the later phases
+          ansible.builtin.copy:
+            content: "{{ _ega_state_content | to_nice_json }}\n"
+            dest: "{{ _ega_state_file }}"
+            mode: "0644"
+
+        - name: Archive the run record for manual cleanup
+          ansible.builtin.copy:
+            content: "{{ _ega_state_content | to_nice_json }}\n"
+            dest: "{{ _ega_run_dir }}/{{ _ega_run_id.stdout | trim }}/state.json"
+            mode: "0644"

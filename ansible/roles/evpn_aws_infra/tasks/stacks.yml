@@ -1,0 +1,66 @@
+---
+# Shared by provisioning's preflight refusal and teardown's deletion: derives
+# the project's CloudFormation stack name and selects the account's stacks
+# that belong to the project. Sets _evpn_aws_infra_stack_name and
+# _evpn_aws_infra_project_stacks (a list of {StackName, Status} for stacks
+# tagged Project=<project>, plus any same-named stack flagged Foreign so a
+# collision is caught instead of silently ignored).
+#
+# Shared by provisioning's preflight refusal and teardown's deletion: derives
+# the project's CloudFormation stack name and selects the lifecycle mode.
+# Sets _evpn_aws_infra_stack_name (always the project name with '.' replaced
+# by '-' — stack names reject dots — prefixed when it would not start with a
+# letter) and _evpn_aws_infra_stack_keep (evpn_aws_infra_stack_retain: true
+# keeps the stack as the lifecycle owner; false, the default, makes the stack
+# only a provisioning engine).
+- name: Set the stack lifecycle mode fact
+  ansible.builtin.set_fact:
+    _evpn_aws_infra_stack_keep: "{{ evpn_aws_infra_stack_retain | bool }}"
+
+- name: Set the stack name
+  ansible.builtin.set_fact:
+    _evpn_aws_infra_stack_name: >-
+      {{ (evpn_aws_project_name | replace('.', '-')) if (evpn_aws_project_name is match('^[A-Za-z]'))
+         else ('ega-' ~ (evpn_aws_project_name | replace('.', '-'))) }}
+
+- name: Require a valid derived stack name
+  ansible.builtin.assert:
+    that:
+      - _evpn_aws_infra_stack_name is match('^[A-Za-z][-A-Za-z0-9]*$')
+      - _evpn_aws_infra_stack_name | length <= 128
+    fail_msg: >-
+      The project name cannot derive a valid CloudFormation stack name (needs at most 128
+      characters of letters, digits, '-', '_' and '.', starting with a letter or digit).
+
+- name: Read the account's stacks
+  # Without a stack name the module lists every non-deleted stack in the
+  # region; the selection below runs over the keyed result.
+  amazon.aws.cloudformation_info:
+    region: "{{ evpn_aws_region }}"
+  register: _evpn_aws_infra_stacks_lookup
+  changed_when: false
+
+- name: Select the project's stacks and flag name collisions
+  vars:
+    _evpn_aws_infra_all_stacks: "{{ _evpn_aws_infra_stacks_lookup.cloudformation | dict2items }}"
+  ansible.builtin.set_fact:
+    _evpn_aws_infra_project_stacks: >-
+      {%- set out = [] -%}
+      {%- for s in _evpn_aws_infra_all_stacks -%}
+      {%- set _tags = s.value.stack_tags | default({}) -%}
+      {%- if _tags.Project | default('') == evpn_aws_project_name -%}
+      {%- set _ = out.append({'StackName': s.key, 'Status': s.value.stack_description.stack_status}) -%}
+      {%- elif s.key == _evpn_aws_infra_stack_name -%}
+      {%- set _ = out.append({'StackName': s.key, 'Status': s.value.stack_description.stack_status,
+                              'Foreign': true}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Require no foreign stack to share the derived name
+  ansible.builtin.assert:
+    that: _evpn_aws_infra_project_stacks | selectattr('Foreign', 'defined') | list | length == 0
+    fail_msg: >-
+      Stack {{ _evpn_aws_infra_stack_name }} exists but is not tagged
+      Project={{ evpn_aws_project_name }}; refusing to touch a stack this project does
+      not own. Remove or rename the foreign stack first.

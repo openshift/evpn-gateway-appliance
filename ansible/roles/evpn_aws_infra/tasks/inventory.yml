@@ -1,0 +1,7 @@
+---
+# The preflight resolved evpn_work_path before this role runs.
+- name: Render generated AWS inventory
+  ansible.builtin.template:
+    src: aws.generated.yml.j2
+    dest: "{{ evpn_work_path }}/aws.generated.yml"
+    mode: "0644"
